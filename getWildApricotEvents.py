@@ -8,6 +8,7 @@ Usage:
     python getWildApricotEvents.py                 # prints past events
     python getWildApricotEvents.py --out events.json
     python getWildApricotEvents.py --xlsx events.xlsx
+    python getWildApricotEvents.py --xlsx events.xlsx --all   # every occurrence, not just the latest per name
 """
 import argparse
 import base64
@@ -116,6 +117,9 @@ def main():
     parser = argparse.ArgumentParser(description="Get past Wild Apricot events")
     parser.add_argument("--out", help="write events to this JSON file")
     parser.add_argument("--xlsx", help="write events to this Excel (.xlsx) file")
+    parser.add_argument(
+        "--all", action="store_true", help="keep every occurrence instead of only the latest per name"
+    )
     args = parser.parse_args()
 
     api_key = os.environ.get("WA_API_KEY")
@@ -126,7 +130,9 @@ def main():
     session.headers["Authorization"] = f"Bearer {get_token(api_key)}"
     session.headers["Accept"] = "application/json"
 
-    events = latest_by_name(get_past_events(session, get_account_id(session)))
+    events = get_past_events(session, get_account_id(session))
+    if not args.all:
+        events = latest_by_name(events)
 
     if args.xlsx:
         write_excel(events, args.xlsx)
@@ -138,7 +144,7 @@ def main():
     if not args.xlsx and not args.out:
         for e in events:
             print(f"{e['StartDate']}  {e['Name']}  (id {e['Id']})")
-        print(f"\n{len(events)} unique past events")
+        print(f"\n{len(events)} past events")
 
 
 if __name__ == "__main__":
