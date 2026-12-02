@@ -13,18 +13,20 @@ The API key stays on the server; the browser only sees the event data.
 import io
 import os
 import time
+from datetime import date
 
-import requests
 from flask import Flask, jsonify, render_template_string, request, send_file
 
-from getWildApricotEvents import (
-    DATE_FORMAT,
-    first_tuesdays,
-    format_dates,
+from wildApricotCommon import (
+    WEEKDAY_NAMES,
     get_account_id,
     get_model_events,
+    make_session,
+    parse_months,
     parse_start,
-    get_token,
+    parse_week,
+    parse_weekday,
+    recurring_dates,
     write_excel,
 )
 
@@ -39,9 +41,7 @@ def load_events(refresh=False):
         api_key = os.environ.get("WA_API_KEY")
         if not api_key:
             raise RuntimeError("WA_API_KEY is not set in .env")
-        session = requests.Session()
-        session.headers["Authorization"] = f"Bearer {get_token(api_key)}"
-        session.headers["Accept"] = "application/json"
+        session = make_session(api_key)
         events = get_model_events(session, get_account_id(session))
         _cache["events"] = events
         _cache["time"] = time.time()
@@ -76,12 +76,17 @@ PAGE = """<!doctype html>
 <header>
   <h1>Model Events <span class="count">({{ events|length }})</span></h1>
   <form method="get" action="/">
-    <label>Start date <input type="text" name="start" value="{{ start }}" placeholder="MM-DD-YYYY" pattern="[0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{4}" size="12"></label>
+    <label>Start date <input type="date" name="start" value="{{ start }}"></label>
+    <label>Weekday <select name="weekday">
+      {% for name in weekday_names %}<option value="{{ name }}"{% if name == weekday %} selected{% endif %}>{{ name.title() }}</option>{% endfor %}
+    </select></label>
+    <label>Which in month <input type="number" name="week" value="{{ week }}" min="1" max="4" style="width: 4em"></label>
+    <label>Months <input type="number" name="months" value="{{ months }}" min="1" max="24" style="width: 4em"></label>
     <button class="btn" type="submit">Update</button>
   </form>
   <input id="filter" type="search" placeholder="Filter by name…">
-  <a class="btn" href="/?refresh=1&start={{ start }}">Refresh</a>
-  <a class="btn" href="/download.xlsx?start={{ start }}">Download Excel</a>
+  <a class="btn" href="/?refresh=1&start={{ start }}&weekday={{ weekday }}&week={{ week }}&months={{ months }}">Refresh</a>
+  <a class="btn" href="/download.xlsx?start={{ start }}&weekday={{ weekday }}&week={{ week }}&months={{ months }}">Download Excel</a>
   <a class="btn" href="/events.json">JSON</a>
 </header>
 {% if error %}<div class="error">{{ error }}</div>{% else %}
@@ -111,16 +116,46 @@ PAGE = """<!doctype html>
 
 
 def start_from_request():
-    """The ?start=MM-DD-YYYY date, or today if missing or invalid."""
+    """The ?start= date (the calendar sends YYYY-MM-DD), or today if missing or invalid."""
+    text = request.args.get("start")
+    for parse in (date.fromisoformat, parse_start):
+        try:
+            return parse(text)
+        except (TypeError, ValueError):
+            pass
+    return date.today()
+
+
+def weekday_from_request():
+    """The ?weekday=name value as an index, or the default if missing or invalid."""
     try:
-        return parse_start(request.args.get("start"))
+        return parse_weekday(request.args.get("weekday"))
     except ValueError:
-        return parse_start(None)
+        return parse_weekday(None)
+
+
+def week_from_request():
+    """The ?week=1-4 value, or the default if missing or invalid."""
+    try:
+        return parse_week(request.args.get("week"))
+    except ValueError:
+        return parse_week(None)
+
+
+def months_from_request():
+    """The ?months=1-24 value, or the default if missing or invalid."""
+    try:
+        return parse_months(request.args.get("months"))
+    except ValueError:
+        return parse_months(None)
 
 
 @app.route("/")
 def index():
     start = start_from_request()
+    weekday = weekday_from_request()
+    week = week_from_request()
+    months = months_from_request()
     try:
         events = load_events(refresh=request.args.get("refresh") == "1")
         error = None
@@ -130,8 +165,12 @@ def index():
         PAGE,
         events=events,
         error=error,
-        start=start.strftime(DATE_FORMAT),
-        recurring=format_dates(first_tuesdays(today=start)),
+        start=start.isoformat(),
+        weekday=WEEKDAY_NAMES[weekday],
+        weekday_names=WEEKDAY_NAMES,
+        week=week,
+        months=months,
+        recurring=recurring_dates(start, week, months, weekday),
     )
 
 
@@ -143,7 +182,14 @@ def events_json():
 @app.route("/download.xlsx")
 def download_xlsx():
     buf = io.BytesIO()
-    write_excel(load_events(), buf, start_from_request())
+    write_excel(
+        load_events(),
+        buf,
+        start_from_request(),
+        week_from_request(),
+        months_from_request(),
+        weekday_from_request(),
+    )
     buf.seek(0)
     return send_file(
         buf,
