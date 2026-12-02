@@ -1,0 +1,53 @@
+### Variables
+# The key is read from WA_API_KEY in the gitignored .env file next to this file.
+@apiKey = {{$dotenv WA_API_KEY}}
+@localBase = http://127.0.0.1:5000
+@waBase = https://api.wildapricot.org/v2.2
+
+###############################################################
+# Local Flask app (python getWildApricotEventsWeb.py)
+###############################################################
+
+### Unique latest past events as JSON
+GET {{localBase}}/events.json
+Accept: application/json
+
+### Force a refresh of the cached events (HTML page)
+GET {{localBase}}/?refresh=1
+
+### Download Excel
+GET {{localBase}}/download.xlsx
+
+###############################################################
+# Wild Apricot API directly
+###############################################################
+
+### 1. Get an access token
+# @name auth
+POST https://oauth.wildapricot.org/auth/token
+Authorization: Basic APIKEY {{apiKey}}
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=client_credentials&scope=auto
+
+###
+@token = {{auth.response.body.access_token}}
+
+### 2. Get the account id
+# @name accounts
+GET {{waBase}}/accounts
+Authorization: Bearer {{token}}
+Accept: application/json
+
+###
+@accountId = {{accounts.response.body.$[0].Id}}
+
+### 3. List past events, newest first
+GET {{waBase}}/accounts/{{accountId}}/events?$filter=StartDate lt 2026-11-02&$sort=ByStartDate desc&$skip=0&$top=100&$async=false
+Authorization: Bearer {{token}}
+Accept: application/json
+
+### 4. Get a single event
+GET {{waBase}}/accounts/{{accountId}}/events/EVENT_ID
+Authorization: Bearer {{token}}
+Accept: application/json

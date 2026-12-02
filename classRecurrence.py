@@ -20,9 +20,8 @@ INACTIVE_MIN_DAYS = 60  # inactive if last date is older than this AND 2x the us
 
 
 def clean_name(name):
-    """Strip the '(copy)' prefix and '(Family Friendly)' suffix."""
-    name = re.sub(r"^\(copy\)\s*", "", name.strip(), flags=re.I)
-    name = re.sub(r"\s*\(family friendly\)", "", name, flags=re.I)
+    """Strip the '(Family Friendly)' suffix."""
+    name = re.sub(r"\s*\(family friendly\)", "", name.strip(), flags=re.I)
     return name.strip()
 
 
