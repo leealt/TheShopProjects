@@ -42,6 +42,26 @@
         1
       ],
       "occurrences": 6
+    },
+    "second-thursday": {
+      "description": "Second Thursday of each month, next 12 dates (a year)",
+      "weekdays": [
+        "thursday"
+      ],
+      "weeks": [
+        2
+      ],
+      "occurrences": 12
+    },
+    "third-thursday": {
+      "description": "Third Thursday of each month, next 12 dates (a year)",
+      "weekdays": [
+        "thursday"
+      ],
+      "weeks": [
+        3
+      ],
+      "occurrences": 12
     }
   }
 }
