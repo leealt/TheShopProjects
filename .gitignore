@@ -2,3 +2,4 @@
 events.json
 *.xlsx
 .venv/
+__pycache__/
