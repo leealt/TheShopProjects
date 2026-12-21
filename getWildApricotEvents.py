@@ -35,8 +35,23 @@ from wildApricotCommon import (
 from recurrencePatterns import PATTERNS_FILE, load_patterns
 
 
-def prompt_recurrence(args):
-    """Ask for (week, occurrences, weekday) unless given as arguments."""
+def prompt_occurrences(args):
+    """Ask how many dates to list, unless given as an argument."""
+    occurrences_text = args.occurrences
+    if occurrences_text is None:
+        try:
+            occurrences_text = input(f"How many dates to list, 1-{MAX_OCCURRENCES} (blank for {DEFAULT_OCCURRENCES}): ")
+        except EOFError:  # no terminal to prompt on
+            occurrences_text = ""
+    try:
+        occurrences = parse_occurrences(occurrences_text)
+    except ValueError:
+        raise SystemExit(f"Invalid number of dates {occurrences_text!r}; use a number from 1 to {MAX_OCCURRENCES}.")
+    return occurrences
+
+
+def prompt_weekday_and_week(args):
+    """Ask for (week, weekday) unless given as arguments."""
     weekday_text = args.weekday
     if weekday_text is None:
         default_name = WEEKDAY_NAMES[DEFAULT_WEEKDAY]
@@ -60,17 +75,7 @@ def prompt_recurrence(args):
     except ValueError:
         raise SystemExit(f"Invalid week {week_text!r}; use a number from 1 to 4.")
 
-    occurrences_text = args.occurrences
-    if occurrences_text is None:
-        try:
-            occurrences_text = input(f"How many dates to list, 1-{MAX_OCCURRENCES} (blank for {DEFAULT_OCCURRENCES}): ")
-        except EOFError:  # no terminal to prompt on
-            occurrences_text = ""
-    try:
-        occurrences = parse_occurrences(occurrences_text)
-    except ValueError:
-        raise SystemExit(f"Invalid number of dates {occurrences_text!r}; use a number from 1 to {MAX_OCCURRENCES}.")
-    return week, occurrences, weekday
+    return week, weekday
 
 
 def main():
@@ -79,7 +84,7 @@ def main():
     parser.add_argument("--xlsx", help="write events to this Excel (.xlsx) file")
     parser.add_argument("--start", help="start date MM-DD-YYYY or MM/DD/YYYY (prompted for if omitted)")
     parser.add_argument(
-        "--pattern", help=f"named recurrence pattern from {PATTERNS_FILE.name} (replaces the weekday/week/occurrences prompts)"
+        "--pattern", help=f"named recurrence pattern from {PATTERNS_FILE.name} (replaces the weekday and week prompts)"
     )
     parser.add_argument("--weekday", help="weekday name, e.g. tuesday (prompted for if omitted)")
     parser.add_argument("--week", help="which occurrence of the weekday in the month, 1-4 (prompted for if omitted)")
@@ -104,9 +109,10 @@ def main():
             raise SystemExit(f"Unknown pattern {args.pattern!r}; see {PATTERNS_FILE.name}.")
         except (OSError, ValueError) as exc:
             raise SystemExit(f"Could not load {PATTERNS_FILE.name}: {exc}")
-        recurring = format_dates(pattern.dates(start))
+        recurring = format_dates(pattern.dates(prompt_occurrences(args), start))
     else:
-        recurring = recurring_dates(start, *prompt_recurrence(args))
+        week, weekday = prompt_weekday_and_week(args)
+        recurring = recurring_dates(start, week, prompt_occurrences(args), weekday)
 
     api_key = os.environ.get("WA_API_KEY")
     if not api_key:

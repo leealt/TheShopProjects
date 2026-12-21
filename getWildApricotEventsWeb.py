@@ -20,16 +20,14 @@ from flask import Flask, jsonify, render_template_string, request, send_file
 
 from wildApricotCommon import (
     DATE_FORMAT,
+    DEFAULT_OCCURRENCES,
     MAX_OCCURRENCES,
-    WEEKDAY_NAMES,
-    WEEKDAYS,
     display_name,
     get_account_id,
     get_event,
     get_model_events,
     make_session,
     new_event_body,
-    nth_xday,
     parse_occurrences,
     parse_start,
     parse_week,
@@ -39,7 +37,6 @@ from wildApricotCommon import (
 )
 from recurrencePatterns import load_patterns
 
-WEEK_OPTIONS = [(1, "First"), (2, "Second"), (3, "Third"), (4, "Fourth")]
 CACHE_SECONDS = 600  # re-use fetched events for 10 minutes
 
 app = Flask(__name__)
@@ -82,6 +79,7 @@ PAGE = """<!doctype html>
   .count { color: #666; }
   select.pattern { font: inherit; max-width: 16em; }
   input.count { width: 4em; }
+  select.pattern:has(option.invalid:checked) { color: #b00020; font-weight: bold; }
   input.include { width: 1.1em; height: 1.1em; }
 </style>
 </head>
@@ -90,17 +88,10 @@ PAGE = """<!doctype html>
   <h1>Model Events <span class="count">({{ events|length }})</span></h1>
   <form method="get" action="/">
     <label>Start date <input type="date" name="start" value="{{ start }}"></label>
-    <label>Weekday <select name="weekday">
-      {% for name in weekday_names %}<option value="{{ name }}"{% if name == weekday %} selected{% endif %}>{{ name.title() }}</option>{% endfor %}
-    </select></label>
-    <label>Which one in the month <select name="week">
-      {% for number, label in week_options %}<option value="{{ number }}"{% if number == week %} selected{% endif %}>{{ label }}</option>{% endfor %}
-    </select></label>
-    <label>Number of dates to list (1-24) <input type="number" name="occurrences" value="{{ occurrences }}" min="1" max="24" style="width: 4em"></label>
     <button class="btn" type="submit">Update</button>
   </form>
   <input id="filter" type="search" placeholder="Filter by name…">
-  <a class="btn" href="/?refresh=1&start={{ start }}&weekday={{ weekday }}&week={{ week }}&occurrences={{ occurrences }}">Refresh</a>
+  <a class="btn" href="/?refresh=1&start={{ start }}">Refresh</a>
   <button class="btn" id="download-excel" type="button">Download Excel</button>
   <a class="btn" href="/events.json">JSON</a>
   <button class="btn" id="create-events" type="button">Create Events</button>
@@ -110,33 +101,33 @@ PAGE = """<!doctype html>
 </form>
 {% if error %}<div class="error">{{ error }}</div>{% else %}
 <table id="events">
-  <thead><tr><th><input id="include-all" type="checkbox" checked aria-label="Check or uncheck all shown events"></th><th>Name</th><th>Pattern</th><th>Dates to list</th><th>Recurring Dates</th></tr></thead>
+  <thead><tr><th><input id="include-all" type="checkbox" aria-label="Check or uncheck all shown events"></th><th>Name</th><th>Pattern</th><th>Dates to list</th><th>Recurring Dates</th></tr></thead>
   <tbody>
   {% for e in events %}
+    {% set chosen = row_patterns.get(e.Id, "") %}
     <tr data-id="{{ e.Id }}">
-      <td><input class="include" type="checkbox" checked aria-label="Include {{ display_name(e.Name) }}"></td>
+      <td><input class="include" type="checkbox"{% if chosen not in ("", "INVALID") %} checked{% endif %} aria-label="Include {{ display_name(e.Name) }}"></td>
       <td>{% if e.get("Url") %}<a href="{{ e.Url }}" target="_blank" rel="noopener">{{ display_name(e.Name) }}</a>{% else %}{{ display_name(e.Name) }}{% endif %}</td>
       <td>
         <select class="pattern" aria-label="Recurrence pattern for {{ display_name(e.Name) }}">
-          <option value="">Page settings above</option>
-          {% for name in pattern_info if name %}<option value="{{ name }}" title="{{ pattern_summaries[name] }}">{{ name }}</option>{% endfor %}
+          <option value="">None</option>
+          {% if chosen == "INVALID" %}<option value="INVALID" class="invalid" selected>INVALID</option>{% endif %}
+          {% for name in pattern_info if name %}<option value="{{ name }}" title="{{ pattern_summaries[name] }}"{% if name == chosen %} selected{% endif %}>{{ name }}</option>{% endfor %}
         </select>
       </td>
-      <td><input class="count" type="number" min="1" max="{{ max_occurrences }}" value="{{ pattern_info[''].default }}" aria-label="Number of dates to list for {{ display_name(e.Name) }}"></td>
-      <td class="dates">{{ pattern_info[''].dates[:pattern_info[''].default]|join(", ") }}</td>
+      <td><input class="count" type="number"{% if chosen in ("", "INVALID") %} disabled{% endif %} min="1" max="{{ max_occurrences }}" value="{{ pattern_info[''].default }}" aria-label="Number of dates to list for {{ display_name(e.Name) }}"></td>
+      <td class="dates">{% if chosen not in ("", "INVALID") %}{{ pattern_info[chosen].dates[:pattern_info[chosen].default]|join(", ") }}{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
 {% endif %}
 <script>
-  var PATTERNS = {{ pattern_info|tojson }};
+  var PATTERNS = {{ js_info|tojson }};
   var MAX_COUNT = {{ max_occurrences }};
-  var STORE_KEY = "eventPatterns";
 
-  function savedRows() {
-    try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { return {}; }
-  }
+  // Earlier versions remembered each row's choices in the browser; clear what they left behind.
+  try { localStorage.removeItem("eventPatterns"); } catch (e) { /* storage unavailable */ }
 
   function clampCount(value, fallback) {
     var n = parseInt(value, 10);
@@ -144,22 +135,11 @@ PAGE = """<!doctype html>
   }
 
   function showRow(row) {
-    var info = PATTERNS[row.querySelector("select.pattern").value];
-    var n = clampCount(row.querySelector("input.count").value, info.default);
-    row.querySelector(".dates").textContent = info.dates.slice(0, n).join(", ");
-  }
-
-  function saveRow(row) {
     var pattern = row.querySelector("select.pattern").value;
-    var count = row.querySelector("input.count").value;
-    var included = row.querySelector("input.include").checked;
-    var all = savedRows();
-    if (pattern || !included || parseInt(count, 10) !== PATTERNS[""].default) {
-      all[row.dataset.id] = { pattern: pattern, occurrences: parseInt(count, 10), included: included };
-    } else {
-      delete all[row.dataset.id];
-    }
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(all)); } catch (e) { /* storage unavailable */ }
+    var info = PATTERNS[pattern];
+    var n = clampCount(row.querySelector("input.count").value, info.default);
+    row.querySelector("input.count").disabled = !info.dates.length;  // "None" and INVALID have no dates to count
+    row.querySelector(".dates").textContent = info.dates.slice(0, n).join(", ");
   }
 
   var includeAll = document.getElementById("include-all");
@@ -184,38 +164,24 @@ PAGE = """<!doctype html>
     includeAll.addEventListener("change", function () {
       shownRows().forEach(function (row) {
         row.querySelector("input.include").checked = includeAll.checked;
-        saveRow(row);
       });
       syncAll();
     });
   }
 
-  var saved = savedRows();
   document.querySelectorAll("#events tbody tr").forEach(function (row) {
     var select = row.querySelector("select.pattern");
     var count = row.querySelector("input.count");
     var include = row.querySelector("input.include");
-    var old = saved[row.dataset.id];
-    if (typeof old === "string") { old = { pattern: old }; }  // earlier format: just the pattern name
-    if (old) {
-      if (old.pattern && PATTERNS[old.pattern]) { select.value = old.pattern; }
-      count.value = clampCount(old.occurrences, PATTERNS[select.value].default);
-      include.checked = old.included !== false;  // checked unless saved as unchecked
+    include.addEventListener("change", syncAll);
+    select.addEventListener("change", function () {
       showRow(row);
-    }
-    include.addEventListener("change", function () {
-      saveRow(row);
+      // A row is checked when it has a real pattern, and unchecked on None or INVALID.
+      include.checked = select.value !== "" && select.value !== "INVALID";
       syncAll();
     });
-    select.addEventListener("change", function () {
-      count.value = PATTERNS[select.value].default;  // a new pattern starts at its own count
-      showRow(row);
-      saveRow(row);
-    });
-    count.addEventListener("input", function () {
-      showRow(row);
-      saveRow(row);
-    });
+    count.addEventListener("input", function () { showRow(row); });
+    showRow(row);
   });
 
   // Send every checked row, with the dates currently shown for it, to the server.
@@ -224,10 +190,10 @@ PAGE = """<!doctype html>
     document.querySelectorAll("#events tbody tr").forEach(function (row) {
       if (!row.querySelector("input.include").checked) { return; }
       var dates = row.querySelector(".dates").textContent.split(", ").filter(Boolean);
-      selection.push({ id: parseInt(row.dataset.id, 10), dates: dates });
+      if (dates.length) { selection.push({ id: parseInt(row.dataset.id, 10), dates: dates }); }
     });
     if (!selection.length) {
-      alert("Check at least one event first.");
+      alert("Check at least one event and choose a pattern for it first.");
       return;
     }
     var form = document.getElementById("create-form");
@@ -310,6 +276,22 @@ def parse_selection(text):
     return selection
 
 
+RECURRENCE_TAG = "recurrence:"
+
+
+def tag_pattern(event, patterns):
+    """The pattern named by an event's "recurrence:<name>" tag.
+
+    Returns "" when the event has no such tag, the pattern's name when it matches one
+    (ignoring case and spaces around the name), and "INVALID" when it matches none.
+    """
+    for tag in event.get("Tags") or []:
+        if tag.lower().startswith(RECURRENCE_TAG):
+            wanted = tag[len(RECURRENCE_TAG):].strip().lower()
+            return next((name for name in patterns if name.lower() == wanted), "INVALID")
+    return ""
+
+
 def build_bodies(selection):
     """Return (account_id, bodies): the JSON body for each new event in the selection."""
     known = {e["Id"] for e in load_events()}
@@ -379,11 +361,10 @@ def occurrences_from_request():
 @app.route("/")
 def index():
     start = start_from_request()
-    weekday = weekday_from_request()
-    week = week_from_request()
-    occurrences = occurrences_from_request()
     try:
         events = load_events(refresh=request.args.get("refresh") == "1")
+        # By the name as shown, ignoring case; same-named events keep their newest-first order.
+        events = sorted(events, key=lambda e: display_name(e["Name"]).casefold())
         error = None
     except Exception as exc:  # show API/auth problems in the page
         events, error = [], f"Could not load events: {exc}"
@@ -396,24 +377,23 @@ def index():
     def formatted(dates):
         return [d.strftime(DATE_FORMAT) for d in dates]
 
-    page_dates = nth_xday(WEEKDAYS[weekday], n=week, occurrences=MAX_OCCURRENCES, today=start)
-    pattern_info = {"": {"dates": formatted(page_dates), "default": occurrences}}
+    # A row starts with no pattern ("" = None), which has no dates.
+    pattern_info = {"": {"dates": [], "default": DEFAULT_OCCURRENCES}}
     for name, p in patterns.items():
         pattern_info[name] = {
-            "dates": formatted(p.dates(start, MAX_OCCURRENCES)),
-            "default": p.occurrences,
+            "dates": formatted(p.dates(MAX_OCCURRENCES, start)),
+            "default": DEFAULT_OCCURRENCES,
         }
+    js_info = {**pattern_info, "INVALID": {"dates": [], "default": DEFAULT_OCCURRENCES}}
+    row_patterns = {e["Id"]: tag_pattern(e, patterns) for e in events}
     return render_template_string(
         PAGE,
         display_name=display_name,
+        js_info=js_info,
+        row_patterns=row_patterns,
         events=events,
         error=error,
         start=start.isoformat(),
-        weekday=WEEKDAY_NAMES[weekday],
-        weekday_names=WEEKDAY_NAMES,
-        week_options=WEEK_OPTIONS,
-        week=week,
-        occurrences=occurrences,
         pattern_info=pattern_info,
         max_occurrences=MAX_OCCURRENCES,
         pattern_summaries={name: p.description or p.summary() for name, p in patterns.items()},

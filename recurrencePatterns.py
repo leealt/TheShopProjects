@@ -3,16 +3,15 @@
 The file format is described by recurrence_schema.json. A pattern combines:
     weekdays  1-7 different weekday names
     weeks     1-4 different occurrences in the month (1 = first ... 4 = fourth)
-    occurrences  how many dates to list in total (1-MAX_OCCURRENCES)
 """
 import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from wildApricotCommon import MAX_OCCURRENCES, WEEKDAY_NAMES, WEEKDAYS, nth_xday_multi, parse_weekday
+from wildApricotCommon import WEEKDAY_NAMES, WEEKDAYS, nth_xday_multi, parse_weekday
 
 PATTERNS_FILE = Path(__file__).with_name("recurrence_patterns.json")
-PATTERN_KEYS = {"description", "weekdays", "weeks", "occurrences"}
+PATTERN_KEYS = {"description", "weekdays", "weeks"}
 
 
 @dataclass(frozen=True)
@@ -20,7 +19,6 @@ class RecurrencePattern:
     name: str
     weekdays: tuple  # indexes into WEEKDAY_NAMES
     weeks: tuple
-    occurrences: int
     description: str = ""
 
     @classmethod
@@ -33,7 +31,7 @@ class RecurrencePattern:
         unknown = set(data) - PATTERN_KEYS
         if unknown:
             raise bad(f"unknown keys {sorted(unknown)}")
-        missing = {"weekdays", "weeks", "occurrences"} - set(data)
+        missing = {"weekdays", "weeks"} - set(data)
         if missing:
             raise bad(f"missing keys {sorted(missing)}")
 
@@ -53,27 +51,20 @@ class RecurrencePattern:
         if len(set(weeks)) != len(weeks) or not 1 <= len(weeks) <= 4:
             raise bad("weeks must have 1 to 4 different numbers")
 
-        occurrences = data["occurrences"]
-        if type(occurrences) is not int or not 1 <= occurrences <= MAX_OCCURRENCES:
-            raise bad(f"occurrences must be a whole number from 1 to {MAX_OCCURRENCES}")
+        return cls(name, weekdays, tuple(weeks), str(data.get("description", "")))
 
-        return cls(name, weekdays, tuple(weeks), occurrences, str(data.get("description", "")))
-
-    def dates(self, start=None, occurrences=None):
-        """Return the pattern's dates on or after `start` (default today).
-
-        `occurrences` overrides how many dates to return (default: the pattern's own).
-        """
+    def dates(self, occurrences, start=None):
+        """Return the pattern's next `occurrences` dates on or after `start` (default today)."""
         return nth_xday_multi(
             [WEEKDAYS[i] for i in self.weekdays],
             list(self.weeks),
-            occurrences or self.occurrences,
+            occurrences,
             start,
         )
 
     def summary(self):
         days = ", ".join(WEEKDAY_NAMES[i].title() for i in self.weekdays)
-        return f"{days}; number {', '.join(map(str, self.weeks))} of the month; {self.occurrences} dates"
+        return f"{days}; number {', '.join(map(str, self.weeks))} of the month"
 
 
 def load_patterns(path=PATTERNS_FILE):

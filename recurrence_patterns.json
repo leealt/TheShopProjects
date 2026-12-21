@@ -2,66 +2,78 @@
   "$schema": "./recurrence_schema.json",
   "patterns": {
     "first-tuesday": {
-      "description": "First Tuesday of each month, next 3 dates",
+      "description": "First Tuesday of each month",
       "weekdays": [
         "tuesday"
       ],
       "weeks": [
         1
-      ],
-      "occurrences": 3
+      ]
     },
     "first-and-third-thursday": {
-      "description": "First and third Thursday of each month, next 12 dates (6 months)",
+      "description": "First and third Thursday of each month",
       "weekdays": [
         "thursday"
       ],
       "weeks": [
         1,
         3
-      ],
-      "occurrences": 12
+      ]
     },
     "second-saturday": {
-      "description": "Second Saturday of each month, next 12 dates (a year)",
+      "description": "Second Saturday of each month",
       "weekdays": [
         "saturday"
       ],
       "weeks": [
         2
-      ],
-      "occurrences": 12
+      ]
     },
     "first-weekend": {
-      "description": "First Saturday and Sunday of each month, next 6 dates (3 months)",
+      "description": "First Saturday and Sunday of each month",
       "weekdays": [
         "saturday",
         "sunday"
       ],
       "weeks": [
         1
-      ],
-      "occurrences": 6
+      ]
     },
     "second-thursday": {
-      "description": "Second Thursday of each month, next 12 dates (a year)",
+      "description": "Second Thursday of each month",
       "weekdays": [
         "thursday"
       ],
       "weeks": [
         2
-      ],
-      "occurrences": 12
+      ]
     },
     "third-thursday": {
-      "description": "Third Thursday of each month, next 12 dates (a year)",
+      "description": "Third Thursday of each month",
       "weekdays": [
         "thursday"
       ],
       "weeks": [
         3
+      ]
+    },
+    "second-tuesday": {
+      "description": "Second Tuesday of each month",
+      "weekdays": [
+        "tuesday"
       ],
-      "occurrences": 12
+      "weeks": [
+        2
+      ]
+    },
+    "third-tuesday": {
+      "description": "Third Tuesday of each month",
+      "weekdays": [
+        "tuesday"
+      ],
+      "weeks": [
+        3
+      ]
     }
   }
 }
