@@ -6,7 +6,7 @@ Setup:
 
 Usage:
     python getWildApricotEvents.py                 # prints model events
-    python getWildApricotEvents.py --start 12-01-2026 --weekday friday --week 2 --months 6   # skip the prompts
+    python getWildApricotEvents.py --start 12-01-2026 --weekday friday --week 2 --occurrences 6   # skip the prompts
     python getWildApricotEvents.py --out events.json
     python getWildApricotEvents.py --xlsx events.xlsx
 """
@@ -15,44 +15,28 @@ import json
 import os
 
 from wildApricotCommon import (
-    DEFAULT_MONTHS,
+    display_name,
+    DEFAULT_OCCURRENCES,
     DEFAULT_WEEK,
     DEFAULT_WEEKDAY,
     WEEKDAY_NAMES,
-    MAX_MONTHS,
+    MAX_OCCURRENCES,
     get_account_id,
     get_model_events,
     make_session,
-    parse_months,
+    parse_occurrences,
+    format_dates,
     parse_start,
     parse_week,
     parse_weekday,
     recurring_dates,
     write_excel,
 )
+from recurrencePatterns import PATTERNS_FILE, load_patterns
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Get Wild Apricot model events")
-    parser.add_argument("--out", help="write events to this JSON file")
-    parser.add_argument("--xlsx", help="write events to this Excel (.xlsx) file")
-    parser.add_argument("--start", help="start date MM-DD-YYYY or MM/DD/YYYY (prompted for if omitted)")
-    parser.add_argument("--weekday", help="weekday name, e.g. tuesday (prompted for if omitted)")
-    parser.add_argument("--week", help="which occurrence of the weekday in the month, 1-4 (prompted for if omitted)")
-    parser.add_argument("--months", help="how many months of dates, 1-24 (prompted for if omitted)")
-    args = parser.parse_args()
-
-    start_text = args.start
-    if start_text is None:
-        try:
-            start_text = input("Start date (MM-DD-YYYY or MM/DD/YYYY, blank for today): ")
-        except EOFError:  # no terminal to prompt on
-            start_text = ""
-    try:
-        start = parse_start(start_text)
-    except ValueError:
-        raise SystemExit(f"Invalid start date {start_text!r}; use MM-DD-YYYY or MM/DD/YYYY.")
-
+def prompt_recurrence(args):
+    """Ask for (week, occurrences, weekday) unless given as arguments."""
     weekday_text = args.weekday
     if weekday_text is None:
         default_name = WEEKDAY_NAMES[DEFAULT_WEEKDAY]
@@ -76,16 +60,53 @@ def main():
     except ValueError:
         raise SystemExit(f"Invalid week {week_text!r}; use a number from 1 to 4.")
 
-    months_text = args.months
-    if months_text is None:
+    occurrences_text = args.occurrences
+    if occurrences_text is None:
         try:
-            months_text = input(f"How many months, 1-{MAX_MONTHS} (blank for {DEFAULT_MONTHS}): ")
+            occurrences_text = input(f"How many dates to list, 1-{MAX_OCCURRENCES} (blank for {DEFAULT_OCCURRENCES}): ")
         except EOFError:  # no terminal to prompt on
-            months_text = ""
+            occurrences_text = ""
     try:
-        months = parse_months(months_text)
+        occurrences = parse_occurrences(occurrences_text)
     except ValueError:
-        raise SystemExit(f"Invalid months {months_text!r}; use a number from 1 to {MAX_MONTHS}.")
+        raise SystemExit(f"Invalid number of dates {occurrences_text!r}; use a number from 1 to {MAX_OCCURRENCES}.")
+    return week, occurrences, weekday
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Get Wild Apricot model events")
+    parser.add_argument("--out", help="write events to this JSON file")
+    parser.add_argument("--xlsx", help="write events to this Excel (.xlsx) file")
+    parser.add_argument("--start", help="start date MM-DD-YYYY or MM/DD/YYYY (prompted for if omitted)")
+    parser.add_argument(
+        "--pattern", help=f"named recurrence pattern from {PATTERNS_FILE.name} (replaces the weekday/week/occurrences prompts)"
+    )
+    parser.add_argument("--weekday", help="weekday name, e.g. tuesday (prompted for if omitted)")
+    parser.add_argument("--week", help="which occurrence of the weekday in the month, 1-4 (prompted for if omitted)")
+    parser.add_argument("--occurrences", help="how many dates to list, 1-24 (prompted for if omitted)")
+    args = parser.parse_args()
+
+    start_text = args.start
+    if start_text is None:
+        try:
+            start_text = input("Start date (MM-DD-YYYY or MM/DD/YYYY, blank for today): ")
+        except EOFError:  # no terminal to prompt on
+            start_text = ""
+    try:
+        start = parse_start(start_text)
+    except ValueError:
+        raise SystemExit(f"Invalid start date {start_text!r}; use MM-DD-YYYY or MM/DD/YYYY.")
+
+    if args.pattern:
+        try:
+            pattern = load_patterns()[args.pattern]
+        except KeyError:
+            raise SystemExit(f"Unknown pattern {args.pattern!r}; see {PATTERNS_FILE.name}.")
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Could not load {PATTERNS_FILE.name}: {exc}")
+        recurring = format_dates(pattern.dates(start))
+    else:
+        recurring = recurring_dates(start, *prompt_recurrence(args))
 
     api_key = os.environ.get("WA_API_KEY")
     if not api_key:
@@ -95,16 +116,15 @@ def main():
     events = get_model_events(session, get_account_id(session))
 
     if args.xlsx:
-        write_excel(events, args.xlsx, start, week, months, weekday)
+        write_excel(events, args.xlsx, start, recurring=recurring)
         print(f"Wrote {len(events)} events to {args.xlsx}")
     if args.out:
         with open(args.out, "w") as f:
             json.dump(events, f, indent=2)
         print(f"Wrote {len(events)} events to {args.out}")
     if not args.xlsx and not args.out:
-        recurring = recurring_dates(start, week, months, weekday)
         for e in events:
-            print(f"{e['Name']}  next: {recurring}")
+            print(f"{display_name(e['Name'])}  next: {recurring}")
         print(f"\n{len(events)} model events")
 
 

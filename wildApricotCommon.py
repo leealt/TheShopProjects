@@ -4,7 +4,9 @@ Used by getWildApricotEvents.py (command line) and getWildApricotEventsWeb.py (w
 Needs WA_API_KEY in the environment or a .env file.
 """
 import base64
+import copy
 from datetime import date, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 from dateutil.rrule import FR, MO, MONTHLY, SA, SU, TH, TU, WE, rrule
@@ -22,8 +24,8 @@ WEEKDAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturd
 WEEKDAYS = [MO, TU, WE, TH, FR, SA, SU]  # same order as WEEKDAY_NAMES
 DEFAULT_WEEKDAY = 1  # index into WEEKDAY_NAMES (tuesday), when the user doesn't say
 DEFAULT_WEEK = 1  # which occurrence of the weekday in the month, when the user doesn't say
-DEFAULT_MONTHS = 1  # how many months of dates, when the user doesn't say
-MAX_MONTHS = 24
+DEFAULT_OCCURRENCES = 1  # how many dates to list, when the user doesn't say
+MAX_OCCURRENCES = 24
 
 
 def get_token(api_key):
@@ -79,20 +81,172 @@ def get_model_events(session, account_id):
         skip += PAGE_SIZE
 
 
-def first_tuesdays(months=3, today=None):
-    """Return the next `months` first-Tuesdays-of-the-month, on or after the start date."""
+def display_name(name):
+    """The event name without the "(Model Event)" prefix."""
+    name = name or ""
+    return name[len(MODEL_PREFIX):].strip() if name.startswith(MODEL_PREFIX) else name
+
+
+def get_event(session, account_id, event_id):
+    """Return the full event, including its details and registration types."""
+    resp = session.get(f"{API_BASE}/accounts/{account_id}/events/{event_id}", timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+
+# Wild Apricot names its time zones the Windows way; these are the ones we can convert.
+ZONE_IDS = {
+    "Eastern Standard Time": "America/New_York",
+    "Central Standard Time": "America/Chicago",
+    "Mountain Standard Time": "America/Denver",
+    "US Mountain Standard Time": "America/Phoenix",
+    "Pacific Standard Time": "America/Los_Angeles",
+    "Alaskan Standard Time": "America/Anchorage",
+    "Hawaiian Standard Time": "Pacific/Honolulu",
+}
+# Fields Wild Apricot fills in itself, so they are left out of a new event.
+READ_ONLY_EVENT_KEYS = (
+    "Id", "Url", "PendingRegistrationsCount", "ConfirmedRegistrationsCount",
+    "WaitListRegistrationCount", "CheckedInAttendeesNumber", "InviteeStat", "HasEnabledRegistrationTypes",
+)
+READ_ONLY_DETAILS_KEYS = ("TotalPaid", "TotalDue")
+READ_ONLY_REGISTRATION_TYPE_KEYS = ("Id", "Url", "EventId", "CurrentRegistrantsCount", "WaitListRegistrationCount")
+
+
+def move_to_date(start_text, end_text, new_date, zone_name=None):
+    """Return (StartDate, EndDate) texts moved to `new_date`, keeping the time of day and length.
+
+    The UTC offset follows the event's time zone on the new date (daylight saving), when
+    the zone is known; otherwise the original offset is kept.
+    """
+    start = datetime.fromisoformat(start_text)
+    end = datetime.fromisoformat(end_text) if end_text else None
+    tz = start.tzinfo
+    if zone_name in ZONE_IDS:
+        try:
+            tz = ZoneInfo(ZONE_IDS[zone_name])
+        except ZoneInfoNotFoundError:
+            pass
+    new_start = datetime.combine(new_date, start.time()).replace(tzinfo=tz)
+    new_end = None
+    if end:
+        length = end.replace(tzinfo=None) - start.replace(tzinfo=None)
+        new_end = (datetime.combine(new_date, start.time()) + length).replace(tzinfo=tz)
+    return new_start.isoformat(), new_end.isoformat() if new_end else end_text
+
+
+def new_event_body(model_event, new_date):
+    """Return the JSON body to create a copy of `model_event` on `new_date`.
+
+    `model_event` is the full event from get_event. The "(Model Event)" prefix is
+    dropped from the name and fields Wild Apricot assigns itself are removed.
+    """
+    body = copy.deepcopy(model_event)
+    for key in READ_ONLY_EVENT_KEYS:
+        body.pop(key, None)
+    details = body.get("Details") or {}
+    for key in READ_ONLY_DETAILS_KEYS:
+        details.pop(key, None)
+    for reg_type in details.get("RegistrationTypes") or []:
+        for key in READ_ONLY_REGISTRATION_TYPE_KEYS:
+            reg_type.pop(key, None)
+    body["Name"] = display_name(body.get("Name", ""))
+    zone_name = (details.get("TimeZone") or {}).get("ZoneId")
+    body["StartDate"], body["EndDate"] = move_to_date(
+        model_event["StartDate"], model_event.get("EndDate"), new_date, zone_name
+    )
+    return body
+
+
+def flatten(value, prefix=""):
+    """Flatten nested JSON into {"Details.TimeZone.ZoneId": "...", "Tags": "a, b", ...}.
+
+    Objects become dotted paths, lists of plain values are joined with ", ", and lists of
+    objects get an index: "Details.RegistrationTypes[0].BasePrice".
+    """
+    flat = {}
+    if isinstance(value, dict):
+        for key, item in value.items():
+            flat.update(flatten(item, f"{prefix}.{key}" if prefix else key))
+    elif isinstance(value, list):
+        if all(not isinstance(item, (dict, list)) for item in value):
+            flat[prefix] = ", ".join(str(item) for item in value)
+        else:
+            for index, item in enumerate(value):
+                flat.update(flatten(item, f"{prefix}[{index}]"))
+    else:
+        flat[prefix] = value
+    return flat
+
+
+FIRST_COLUMNS = ("Name", "StartDate", "EndDate", "Location")  # shown first in the event sheet
+EXCEL_CELL_LIMIT = 32767  # most characters Excel keeps in one cell
+
+
+def write_event_bodies_excel(bodies, path):
+    """Write new-event bodies (see new_event_body) to Excel: one row per event, one column per field."""
+    rows = [flatten(body) for body in bodies]
+    columns = list(FIRST_COLUMNS)
+    for row in rows:
+        columns.extend(key for key in row if key not in columns)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "New Events"
+    ws.append(columns)
+    for row in rows:
+        ws.append([_cell(row.get(column)) for column in columns])
+    ws.freeze_panes = "B2"
+    for index, column in enumerate(columns, start=1):
+        longest = max([len(column)] + [len(str(_cell(row.get(column)) or "")) for row in rows])
+        ws.column_dimensions[ws.cell(row=1, column=index).column_letter].width = min(longest + 2, 50)
+    wb.save(path)
+
+
+def _cell(value):
+    """An Excel-safe cell value: long text is cut to Excel's cell limit."""
+    if isinstance(value, str) and len(value) > EXCEL_CELL_LIMIT:
+        return value[: EXCEL_CELL_LIMIT - 1] + "…"
+    return value
+
+
+def first_tuesdays(occurrences=3, today=None):
+    """Return the next `occurrences` first-Tuesdays-of-the-month, on or after the start date."""
     today = today or date.today()
-    rule = rrule(MONTHLY, dtstart=today, byweekday=TU(1), count=months)
+    rule = rrule(MONTHLY, dtstart=today, byweekday=TU(1), count=occurrences)
     return [d.date() for d in rule]
 
 
-def nth_xdays(weekday=TU, n=1, months=3, today=None):
-    """Return the next `months` nth-`weekday`-of-the-month dates, on or after the start date.
+def nth_xday(weekday=TU, n=1, occurrences=3, today=None):
+    """Return the next `occurrences` nth-`weekday`-of-the-month dates, on or after the start date.
 
     `weekday` is a dateutil weekday constant (MO, TU, WE, TH, FR, SA, SU).
     """
     today = today or date.today()
-    rule = rrule(MONTHLY, dtstart=today, byweekday=weekday(n), count=months)
+    rule = rrule(MONTHLY, dtstart=today, byweekday=weekday(n), count=occurrences)
+    return [d.date() for d in rule]
+
+
+def nth_xday_multi(weekdays, n=1, occurrences=3, today=None):
+    """Like nth_xday, but for 1 to 7 weekdays at once, returned in date order.
+
+    `weekdays` is a list of dateutil weekday constants (MO, TU, ...). `n` is
+    one occurrence (1 = first) or a list of them, e.g. [1, 3] for the first and
+    third. Returns the next `occurrences` dates in total (not per weekday), on
+    or after the start date.
+    """
+    weekdays = list(dict.fromkeys(weekdays))  # drop repeats, keep order
+    if not 1 <= len(weekdays) <= 7:
+        raise ValueError("weekdays must contain between 1 and 7 different weekdays")
+    nths = list(dict.fromkeys([n] if isinstance(n, int) else n))
+    if not nths:
+        raise ValueError("n must contain at least one value")
+    today = today or date.today()
+    rule = rrule(
+        MONTHLY,
+        dtstart=today,
+        byweekday=[weekday(k) for weekday in weekdays for k in nths],
+        count=occurrences,
+    )
     return [d.date() for d in rule]
 
 
@@ -130,38 +284,55 @@ def parse_week(text):
     return week
 
 
-def parse_months(text):
-    """Parse how many months of dates (1-MAX_MONTHS); blank means DEFAULT_MONTHS."""
+def parse_occurrences(text):
+    """Parse how many dates to list (1-MAX_OCCURRENCES); blank means DEFAULT_OCCURRENCES."""
     text = (text or "").strip()
     if not text:
-        return DEFAULT_MONTHS
-    months = int(text)
-    if not 1 <= months <= MAX_MONTHS:
-        raise ValueError(months)
-    return months
+        return DEFAULT_OCCURRENCES
+    occurrences = int(text)
+    if not 1 <= occurrences <= MAX_OCCURRENCES:
+        raise ValueError(occurrences)
+    return occurrences
 
 
-def recurring_dates(start=None, week=DEFAULT_WEEK, months=DEFAULT_MONTHS, weekday=DEFAULT_WEEKDAY):
+def recurring_dates(
+    start=None, week=DEFAULT_WEEK, occurrences=DEFAULT_OCCURRENCES, weekday=DEFAULT_WEEKDAY
+):
     """Recurring dates for display, e.g. "02-09-2027, 03-09-2027, 04-13-2027".
 
     `weekday` is an index into WEEKDAY_NAMES.
     """
-    return format_dates(nth_xdays(WEEKDAYS[weekday], n=week, months=months, today=start))
+    return format_dates(nth_xday(WEEKDAYS[weekday], n=week, occurrences=occurrences, today=start))
 
 
-def write_excel(events, path, start=None, week=DEFAULT_WEEK, months=DEFAULT_MONTHS, weekday=DEFAULT_WEEKDAY):
+def write_excel(
+    events,
+    path,
+    start=None,
+    week=DEFAULT_WEEK,
+    occurrences=DEFAULT_OCCURRENCES,
+    weekday=DEFAULT_WEEKDAY,
+    recurring=None,
+    recurring_by_id=None,
+):
+    """Write events to Excel.
+
+    `recurring` (a display string) overrides the week/occurrences/weekday dates for every
+    event, and `recurring_by_id` ({event id: display string}) overrides it per event.
+    """
     wb = Workbook()
     ws = wb.active
     ws.title = "Model Events"
     ws.append(["Name", "End Date", "Url", "Recurring Dates"])
-    recurring = recurring_dates(start, week, months, weekday)
+    recurring = recurring or recurring_dates(start, week, occurrences, weekday)
+    recurring_by_id = recurring_by_id or {}
     for e in events:
         ws.append(
             [
-                e.get("Name"),
+                display_name(e.get("Name")),
                 e.get("EndDate"),
                 e.get("Url"),
-                recurring,
+                recurring_by_id.get(e.get("Id"), recurring),
             ]
         )
     ws.freeze_panes = "A2"

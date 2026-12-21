@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Recurrence patterns",
+  "description": "Named patterns for the recurring dates shown next to each model event. A pattern picks which weekdays, which occurrence(s) of them in a month, and how many dates to list in total.",
+  "type": "object",
+  "required": ["patterns"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "patterns": {
+      "type": "object",
+      "description": "Pattern name -> pattern.",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]*$" },
+      "additionalProperties": { "$ref": "#/$defs/pattern" }
+    }
+  },
+  "$defs": {
+    "weekday": {
+      "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    },
+    "pattern": {
+      "type": "object",
+      "required": ["weekdays", "weeks", "occurrences"],
+      "additionalProperties": false,
+      "properties": {
+        "description": { "type": "string" },
+        "weekdays": {
+          "description": "Which days of the week, 1 to 7 different ones.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/weekday" },
+          "minItems": 1,
+          "maxItems": 7,
+          "uniqueItems": true
+        },
+        "weeks": {
+          "description": "Which occurrence(s) of each weekday in a month: 1 = first ... 4 = fourth.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 4 },
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true
+        },
+        "occurrences": {
+          "description": "How many dates to list in total, counting all weekdays and weeks together.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24
+        }
+      }
+    }
+  }
+}
