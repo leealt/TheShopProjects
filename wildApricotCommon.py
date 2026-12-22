@@ -5,7 +5,7 @@ Needs WA_API_KEY in the environment or a .env file.
 """
 import base64
 import copy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
@@ -113,11 +113,27 @@ READ_ONLY_DETAILS_KEYS = ("TotalPaid", "TotalDue")
 READ_ONLY_REGISTRATION_TYPE_KEYS = ("Id", "Url", "EventId", "CurrentRegistrantsCount", "WaitListRegistrationCount")
 
 
-def move_to_date(start_text, end_text, new_date, zone_name=None):
-    """Return (StartDate, EndDate) texts moved to `new_date`, keeping the time of day and length.
+def parse_time(text):
+    """Parse "HH:MM" (or "HH:MM:SS") into a time; blank means None."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    for fmt in ("%H:%M", "%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).time()
+        except ValueError:
+            pass
+    raise ValueError(f"invalid time {text!r}; use HH:MM")
 
-    The UTC offset follows the event's time zone on the new date (daylight saving), when
-    the zone is known; otherwise the original offset is kept.
+
+def move_to_date(start_text, end_text, new_date, zone_name=None, start_time=None, end_time=None):
+    """Return (StartDate, EndDate) texts moved to `new_date`.
+
+    The model event's times of day are kept unless `start_time` / `end_time` are given.
+    The event keeps its length in days (an end time earlier than the start time on a
+    one-day event means the next day). The UTC offset follows the event's time zone on
+    the new date (daylight saving), when the zone is known; otherwise the original
+    offset is kept.
     """
     start = datetime.fromisoformat(start_text)
     end = datetime.fromisoformat(end_text) if end_text else None
@@ -127,19 +143,23 @@ def move_to_date(start_text, end_text, new_date, zone_name=None):
             tz = ZoneInfo(ZONE_IDS[zone_name])
         except ZoneInfoNotFoundError:
             pass
-    new_start = datetime.combine(new_date, start.time()).replace(tzinfo=tz)
+    new_start = datetime.combine(new_date, start_time or start.time())
     new_end = None
     if end:
-        length = end.replace(tzinfo=None) - start.replace(tzinfo=None)
-        new_end = (datetime.combine(new_date, start.time()) + length).replace(tzinfo=tz)
-    return new_start.isoformat(), new_end.isoformat() if new_end else end_text
+        days = (end.date() - start.date()).days
+        new_end = datetime.combine(new_date + timedelta(days=days), end_time or end.time())
+        if end_time and new_end < new_start:  # e.g. 7pm to 1am
+            new_end += timedelta(days=1)
+    start_text = new_start.replace(tzinfo=tz).isoformat()
+    return start_text, new_end.replace(tzinfo=tz).isoformat() if new_end else end_text
 
 
-def new_event_body(model_event, new_date):
+def new_event_body(model_event, new_date, start_time=None, end_time=None):
     """Return the JSON body to create a copy of `model_event` on `new_date`.
 
     `model_event` is the full event from get_event. The "(Model Event)" prefix is
-    dropped from the name and fields Wild Apricot assigns itself are removed.
+    dropped from the name and fields Wild Apricot assigns itself are removed. The
+    times of day come from `start_time` / `end_time` when given, else the model's.
     """
     body = copy.deepcopy(model_event)
     for key in READ_ONLY_EVENT_KEYS:
@@ -153,8 +173,14 @@ def new_event_body(model_event, new_date):
     body["Name"] = display_name(body.get("Name", ""))
     zone_name = (details.get("TimeZone") or {}).get("ZoneId")
     body["StartDate"], body["EndDate"] = move_to_date(
-        model_event["StartDate"], model_event.get("EndDate"), new_date, zone_name
+        model_event["StartDate"], model_event.get("EndDate"), new_date, zone_name, start_time, end_time
     )
+    # A time the model didn't have (an all-day event) is now specified.
+    if start_time and start_time != datetime.fromisoformat(model_event["StartDate"]).time():
+        body["StartTimeSpecified"] = True
+    if end_time and model_event.get("EndDate"):
+        if end_time != datetime.fromisoformat(model_event["EndDate"]).time():
+            body["EndTimeSpecified"] = True
     return body
 
 

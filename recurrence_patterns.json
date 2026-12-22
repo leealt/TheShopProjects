@@ -74,6 +74,15 @@
       "weeks": [
         3
       ]
+    },
+    "third-saturday": {
+      "description": "Third Saturday of each month",
+      "weekdays": [
+        "saturday"
+      ],
+      "weeks": [
+        3
+      ]
     }
   }
 }

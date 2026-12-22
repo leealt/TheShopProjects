@@ -30,6 +30,7 @@ from wildApricotCommon import (
     new_event_body,
     parse_occurrences,
     parse_start,
+    parse_time,
     parse_week,
     parse_weekday,
     write_event_bodies_excel,
@@ -79,6 +80,7 @@ PAGE = """<!doctype html>
   .count { color: #666; }
   select.pattern { font: inherit; max-width: 16em; }
   input.count { width: 4em; }
+  td.time { white-space: nowrap; }
   select.pattern:has(option.invalid:checked) { color: #b00020; font-weight: bold; }
   input.include { width: 1.1em; height: 1.1em; }
 </style>
@@ -101,13 +103,15 @@ PAGE = """<!doctype html>
 </form>
 {% if error %}<div class="error">{{ error }}</div>{% else %}
 <table id="events">
-  <thead><tr><th><input id="include-all" type="checkbox" aria-label="Check or uncheck all shown events"></th><th>Name</th><th>Pattern</th><th>Dates to list</th><th>Recurring Dates</th></tr></thead>
+  <thead><tr><th><input id="include-all" type="checkbox" aria-label="Check or uncheck all shown events"></th><th>Name</th><th>Start time</th><th>End time</th><th>Pattern</th><th>Dates to list</th><th>Recurring Dates</th></tr></thead>
   <tbody>
   {% for e in events %}
     {% set chosen = row_patterns.get(e.Id, "") %}
     <tr data-id="{{ e.Id }}">
       <td><input class="include" type="checkbox"{% if chosen not in ("", "INVALID") %} checked{% endif %} aria-label="Include {{ display_name(e.Name) }}"></td>
-      <td>{% if e.get("Url") %}<a href="{{ e.Url }}" target="_blank" rel="noopener">{{ display_name(e.Name) }}</a>{% else %}{{ display_name(e.Name) }}{% endif %}</td>
+      <td>{{ display_name(e.Name) }}</td>
+      <td class="time">{{ time_of(e.get('StartDate')) }}</td>
+      <td class="time">{{ time_of(e.get('EndDate')) }}</td>
       <td>
         <select class="pattern" aria-label="Recurrence pattern for {{ display_name(e.Name) }}">
           <option value="">None</option>
@@ -264,15 +268,29 @@ Nothing has been created in Wild Apricot.</p>
 """
 
 
+def time_of(iso_text):
+    """The "HH:MM" time of day of an ISO date-time text, or "" if there isn't one."""
+    try:
+        return datetime.fromisoformat(iso_text).strftime("%H:%M")
+    except (TypeError, ValueError):
+        return ""
+
+
 def parse_selection(text):
-    """Parse the posted [{"id": 1, "dates": ["MM-DD-YYYY", ...]}, ...] into (id, [date, ...]) pairs."""
+    """Parse the posted selection into (id, [date, ...], start_time, end_time) tuples.
+
+    The text is [{"id": 1, "dates": ["MM-DD-YYYY", ...], "start": "HH:MM", "end": "HH:MM"}, ...];
+    a blank or missing time means "keep the model event's".
+    """
     data = json.loads(text)
     if not isinstance(data, list) or not data:
         raise ValueError("nothing selected")
     selection = []
     for item in data:
         dates = [datetime.strptime(d, DATE_FORMAT).date() for d in item["dates"]]
-        selection.append((int(item["id"]), dates))
+        selection.append(
+            (int(item["id"]), dates, parse_time(item.get("start")), parse_time(item.get("end")))
+        )
     return selection
 
 
@@ -295,15 +313,15 @@ def tag_pattern(event, patterns):
 def build_bodies(selection):
     """Return (account_id, bodies): the JSON body for each new event in the selection."""
     known = {e["Id"] for e in load_events()}
-    unknown = [event_id for event_id, _ in selection if event_id not in known]
+    unknown = [event_id for event_id, *_ in selection if event_id not in known]
     if unknown:
         raise ValueError(f"unknown events {unknown}")
     session = make_session(os.environ["WA_API_KEY"])
     account_id = get_account_id(session)
     bodies = []
-    for event_id, dates in selection:
+    for event_id, dates, start_time, end_time in selection:
         model = get_event(session, account_id, event_id)
-        bodies.extend(new_event_body(model, d) for d in dates)
+        bodies.extend(new_event_body(model, d, start_time, end_time) for d in dates)
     return account_id, bodies
 
 
@@ -363,8 +381,8 @@ def index():
     start = start_from_request()
     try:
         events = load_events(refresh=request.args.get("refresh") == "1")
-        # By the name as shown, ignoring case; same-named events keep their newest-first order.
-        events = sorted(events, key=lambda e: display_name(e["Name"]).casefold())
+        # By the name as shown (ignoring case), then by the start time shown.
+        events = sorted(events, key=lambda e: (display_name(e["Name"]).casefold(), time_of(e.get("StartDate"))))
         error = None
     except Exception as exc:  # show API/auth problems in the page
         events, error = [], f"Could not load events: {exc}"
@@ -389,6 +407,7 @@ def index():
     return render_template_string(
         PAGE,
         display_name=display_name,
+        time_of=time_of,
         js_info=js_info,
         row_patterns=row_patterns,
         events=events,
