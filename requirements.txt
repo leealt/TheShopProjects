@@ -3,3 +3,5 @@ python-dotenv
 openpyxl
 flask
 python-dateutil
+gunicorn
+tzdata
