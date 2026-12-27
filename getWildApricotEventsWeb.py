@@ -56,7 +56,7 @@ def load_events(refresh=False):
     return _cache["events"]
 
 
-PAGE = """<!doctype html>
+PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -81,6 +81,9 @@ PAGE = """<!doctype html>
   select.pattern { font: inherit; max-width: 16em; }
   input.count { width: 4em; }
   td.time { white-space: nowrap; }
+  input.manual { font: inherit; }
+  input.manual.bad { border-color: #b00020; }
+  .msg { color: #b00020; font-size: 0.85em; }
   select.pattern:has(option.invalid:checked) { color: #b00020; font-weight: bold; }
   input.include { width: 1.1em; height: 1.1em; }
 </style>
@@ -108,19 +111,24 @@ PAGE = """<!doctype html>
   {% for e in events %}
     {% set chosen = row_patterns.get(e.Id, "") %}
     <tr data-id="{{ e.Id }}">
-      <td><input class="include" type="checkbox"{% if chosen not in ("", "INVALID") %} checked{% endif %} aria-label="Include {{ display_name(e.Name) }}"></td>
+      <td><input class="include" type="checkbox"{% if chosen not in ("", "INVALID", "manual") %} checked{% endif %} aria-label="Include {{ display_name(e.Name) }}"></td>
       <td>{{ display_name(e.Name) }}</td>
       <td class="time">{{ time_of(e.get('StartDate')) }}</td>
       <td class="time">{{ time_of(e.get('EndDate')) }}</td>
       <td>
         <select class="pattern" aria-label="Recurrence pattern for {{ display_name(e.Name) }}">
-          <option value="">None</option>
+          <option value="manual"{% if chosen == "manual" %} selected{% endif %}>Manual</option>
+          <option value=""{% if chosen == "" %} selected{% endif %}>None</option>
           {% if chosen == "INVALID" %}<option value="INVALID" class="invalid" selected>INVALID</option>{% endif %}
           {% for name in pattern_info if name %}<option value="{{ name }}" title="{{ pattern_summaries[name] }}"{% if name == chosen %} selected{% endif %}>{{ name }}</option>{% endfor %}
         </select>
       </td>
-      <td><input class="count" type="number"{% if chosen in ("", "INVALID") %} disabled{% endif %} min="1" max="{{ max_occurrences }}" value="{{ pattern_info[''].default }}" aria-label="Number of dates to list for {{ display_name(e.Name) }}"></td>
-      <td class="dates">{% if chosen not in ("", "INVALID") %}{{ pattern_info[chosen].dates[:pattern_info[chosen].default]|join(", ") }}{% endif %}</td>
+      <td><input class="count" type="number"{% if chosen in ("", "INVALID", "manual") %} disabled{% endif %} min="1" max="{{ max_occurrences }}" value="{{ pattern_info[''].default }}" aria-label="Number of dates to list for {{ display_name(e.Name) }}"></td>
+      <td class="dates">
+        <span class="out">{% if chosen not in ("", "INVALID", "manual") %}{{ pattern_info[chosen].dates[:pattern_info[chosen].default]|join(", ") }}{% endif %}</span>
+        <input class="manual" type="text" size="36" placeholder="MM-DD-YYYY, MM-DD-YYYY"{% if chosen != "manual" %} hidden{% endif %} aria-label="Dates for {{ display_name(e.Name) }}, separated by commas">
+        <div class="msg" role="alert"></div>
+      </td>
     </tr>
   {% endfor %}
   </tbody>
@@ -138,12 +146,66 @@ PAGE = """<!doctype html>
     return n >= 1 ? Math.min(n, MAX_COUNT) : fallback;
   }
 
+  var DATE_PATTERN = /^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/;
+
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+
+  // Dates typed by hand: MM-DD-YYYY (or MM/DD/YYYY), separated by commas when there are several.
+  function parseManual(text) {
+    var value = text.trim();
+    if (!value) { return { dates: [], error: "" }; }
+    var dates = [], seen = {};
+    var parts = value.split(",");
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i].trim();
+      if (!part) { return { dates: [], error: "Remove the extra comma." }; }
+      var m = DATE_PATTERN.exec(part);
+      if (!m) {
+        return { dates: [], error: "\"" + part + "\" is not one date as MM-DD-YYYY. Separate several dates with commas." };
+      }
+      var month = +m[1], day = +m[2], year = +m[3], d = new Date(year, month - 1, day);
+      if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+        return { dates: [], error: part + " is not a real date." };
+      }
+      var date = pad(month) + "-" + pad(day) + "-" + year;
+      if (seen[date]) { return { dates: [], error: date + " is listed twice." }; }
+      seen[date] = true;
+      dates.push(date);
+    }
+    return { dates: dates, error: "" };
+  }
+
+  // Show or clear the problem with a row's hand-typed dates; returns what was parsed.
+  function checkManual(row) {
+    var box = row.querySelector("input.manual");
+    var result = parseManual(box.value);
+    row.querySelector(".msg").textContent = result.error;
+    box.classList.toggle("bad", !!result.error);
+    return result;
+  }
+
   function showRow(row) {
     var pattern = row.querySelector("select.pattern").value;
     var info = PATTERNS[pattern];
+    var manual = pattern === "manual";
     var n = clampCount(row.querySelector("input.count").value, info.default);
-    row.querySelector("input.count").disabled = !info.dates.length;  // "None" and INVALID have no dates to count
-    row.querySelector(".dates").textContent = info.dates.slice(0, n).join(", ");
+    // "None", INVALID and Manual have no pattern dates to count.
+    row.querySelector("input.count").disabled = manual || !info.dates.length;
+    row.querySelector("input.manual").hidden = !manual;
+    row.querySelector(".out").textContent = manual ? "" : info.dates.slice(0, n).join(", ");
+    if (manual) { checkManual(row); } else { row.querySelector(".msg").textContent = ""; }
+  }
+
+  // A row is checked when it has dates: a real pattern, or valid hand-typed dates.
+  function autoCheck(row) {
+    var pattern = row.querySelector("select.pattern").value;
+    var include = row.querySelector("input.include");
+    if (pattern === "manual") {
+      var result = checkManual(row);
+      include.checked = !result.error && result.dates.length > 0;
+    } else {
+      include.checked = pattern !== "" && pattern !== "INVALID";
+    }
   }
 
   var includeAll = document.getElementById("include-all");
@@ -180,9 +242,17 @@ PAGE = """<!doctype html>
     include.addEventListener("change", syncAll);
     select.addEventListener("change", function () {
       showRow(row);
-      // A row is checked when it has a real pattern, and unchecked on None or INVALID.
-      include.checked = select.value !== "" && select.value !== "INVALID";
+      autoCheck(row);
       syncAll();
+    });
+    var manualBox = row.querySelector("input.manual");
+    manualBox.addEventListener("input", function () {
+      autoCheck(row);
+      syncAll();
+    });
+    manualBox.addEventListener("change", function () {  // tidy up to MM-DD-YYYY, MM-DD-YYYY
+      var result = checkManual(row);
+      if (!result.error && result.dates.length) { manualBox.value = result.dates.join(", "); }
     });
     count.addEventListener("input", function () { showRow(row); });
     showRow(row);
@@ -190,14 +260,30 @@ PAGE = """<!doctype html>
 
   // Send every checked row, with the dates currently shown for it, to the server.
   function sendChecked(action, target) {
-    var selection = [];
+    var selection = [], problems = [], firstBad = null;
     document.querySelectorAll("#events tbody tr").forEach(function (row) {
       if (!row.querySelector("input.include").checked) { return; }
-      var dates = row.querySelector(".dates").textContent.split(", ").filter(Boolean);
+      var dates;
+      if (row.querySelector("select.pattern").value === "manual") {
+        var result = checkManual(row);
+        if (result.error) {
+          problems.push(row.cells[1].textContent.trim() + ": " + result.error);
+          firstBad = firstBad || row.querySelector("input.manual");
+          return;
+        }
+        dates = result.dates;
+      } else {
+        dates = row.querySelector(".out").textContent.split(", ").filter(Boolean);
+      }
       if (dates.length) { selection.push({ id: parseInt(row.dataset.id, 10), dates: dates }); }
     });
+    if (problems.length) {
+      alert("Fix these dates first:\n" + problems.join("\n"));
+      firstBad.focus();
+      return;
+    }
     if (!selection.length) {
-      alert("Check at least one event and choose a pattern for it first.");
+      alert("Check at least one event and give it a pattern or some dates first.");
       return;
     }
     var form = document.getElementById("create-form");
@@ -300,14 +386,17 @@ RECURRENCE_TAG = "recurrence:"
 def tag_pattern(event, patterns):
     """The pattern named by an event's "recurrence:<name>" tag.
 
-    Returns "" when the event has no such tag, the pattern's name when it matches one
-    (ignoring case and spaces around the name), and "INVALID" when it matches none.
+    Returns "manual" when the event has no such tag (or the tag says "manual"), the
+    pattern's name when it matches one (ignoring case and spaces around the name), and
+    "INVALID" when it matches none.
     """
     for tag in event.get("Tags") or []:
         if tag.lower().startswith(RECURRENCE_TAG):
             wanted = tag[len(RECURRENCE_TAG):].strip().lower()
+            if wanted == "manual":
+                return "manual"
             return next((name for name in patterns if name.lower() == wanted), "INVALID")
-    return ""
+    return "manual"
 
 
 def build_bodies(selection):
@@ -402,7 +491,8 @@ def index():
             "dates": formatted(p.dates(MAX_OCCURRENCES, start)),
             "default": DEFAULT_OCCURRENCES,
         }
-    js_info = {**pattern_info, "INVALID": {"dates": [], "default": DEFAULT_OCCURRENCES}}
+    no_dates = {"dates": [], "default": DEFAULT_OCCURRENCES}
+    js_info = {**pattern_info, "INVALID": no_dates, "manual": no_dates}
     row_patterns = {e["Id"]: tag_pattern(e, patterns) for e in events}
     return render_template_string(
         PAGE,
