@@ -56,55 +56,155 @@ def load_events(refresh=False):
     return _cache["events"]
 
 
+THEME_CSS = r"""
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f4f0; --surface: #ffffff; --surface-2: #faf8f5; --border: #e7e2da;
+    --text: #1f1c18; --muted: #6d665c; --accent: #c2410c; --accent-hover: #9a3412;
+    --on-accent: #ffffff; --accent-soft: #fff3ea; --danger: #b42318; --danger-soft: #fdecea;
+    --ring: rgba(194, 65, 12, 0.28);
+    --shadow: 0 1px 2px rgba(31, 28, 24, 0.05), 0 10px 30px rgba(31, 28, 24, 0.07);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121110; --surface: #1c1a17; --surface-2: #23201c; --border: #35302a;
+      --text: #f3efe8; --muted: #a59e93; --accent: #fb923c; --accent-hover: #fdba74;
+      --on-accent: #1d1206; --accent-soft: #2a1c11; --danger: #f97066; --danger-soft: #2c1715;
+      --ring: rgba(251, 146, 60, 0.32);
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px clamp(16px, 4vw, 44px) 48px; background: var(--bg); color: var(--text);
+    font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 1440px; margin: 0 auto; }
+  .top { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: center; justify-content: space-between;
+         margin-bottom: 20px; }
+  .title { display: flex; gap: 14px; align-items: center; }
+  .mark { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; flex: none;
+          background: linear-gradient(135deg, var(--accent), #ea580c 60%, #f59e0b); color: #fff;
+          box-shadow: 0 6px 18px var(--ring); }
+  h1 { font-size: 1.45rem; line-height: 1.15; margin: 0; letter-spacing: -0.01em; }
+  .sub { margin: 2px 0 0; color: var(--muted); font-size: 0.9rem; }
+  .btn, input, select {
+    font: inherit; font-size: 0.9rem; color: var(--text); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 9px; padding: 7px 12px;
+    transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+  }
+  .btn { cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+         font-weight: 500; white-space: nowrap; }
+  .btn:hover { border-color: var(--muted); }
+  .btn.ghost { background: transparent; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn:focus-visible, input:focus-visible, select:focus-visible {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring);
+  }
+  .error { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger);
+           border-radius: 12px; padding: 14px 16px; }
+"""
+
+
 PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model Events</title>
-<style>
-  body { font-family: system-ui, sans-serif; margin: 0 16px 32px; color: #222; }
-  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
-           padding: 16px 0; }
-  h1 { font-size: 1.3rem; margin: 0 auto 0 0; }
-  input, a.btn { font: inherit; padding: 6px 12px; border: 1px solid #bbb;
-                 border-radius: 6px; background: #fff; color: inherit;
-                 text-decoration: none; }
-  button.btn { cursor: pointer; }
-  form { display: flex; gap: 8px; align-items: center; margin: 0; }
-  a.btn:hover { background: #f0f0f0; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #ddd; }
-  th { position: sticky; top: 0; background: #f6f6f6; }
-  .error { color: #b00020; padding: 16px 0; }
-  .count { color: #666; }
-  select.pattern { font: inherit; max-width: 16em; }
-  input.count { width: 4em; }
-  td.time { white-space: nowrap; }
-  input.manual { font: inherit; }
-  input.manual.bad { border-color: #b00020; }
-  .msg { color: #b00020; font-size: 0.85em; }
-  select.pattern:has(option.invalid:checked) { color: #b00020; font-weight: bold; }
-  input.include { width: 1.1em; height: 1.1em; }
+<style>""" + THEME_CSS + r"""
+  .stats { display: flex; flex-wrap: wrap; gap: 8px; }
+  .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
+          padding: 5px 12px; font-size: 0.85rem; color: var(--muted); }
+  .stat b { color: var(--text); font-variant-numeric: tabular-nums; margin-right: 3px; }
+  .stat.warn { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+  .stat.warn b { color: var(--danger); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; margin-bottom: 16px;
+             background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+             padding: 12px; box-shadow: var(--shadow); }
+  .start-form { display: flex; gap: 8px; align-items: center; margin: 0; }
+  .start-form label { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 0.85rem; }
+  .search { flex: 1 1 220px; min-width: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+  .selected { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; margin-right: 4px; }
+  .table-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+                box-shadow: var(--shadow); overflow: auto; max-height: calc(100vh - 230px); min-height: 260px; }
+  table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 980px; }
+  th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left;
+       font-size: 0.72rem; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase;
+       color: var(--muted); padding: 11px 12px; border-bottom: 1px solid var(--border); }
+  td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr { transition: background 0.15s; }
+  tbody tr:hover td { background: var(--surface-2); }
+  tbody tr:has(input.include:checked) td { background: var(--accent-soft); }
+  tbody tr:has(input.include:checked) td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  th:first-child, td:first-child { width: 44px; padding-left: 16px; }
+  td.name { font-weight: 550; }
+  td.time { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type="checkbox"] { width: 17px; height: 17px; padding: 0; accent-color: var(--accent); cursor: pointer; }
+  select.pattern {
+    appearance: none; -webkit-appearance: none; max-width: 15em; padding-right: 30px; cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23948c80' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 10px center;
+  }
+  select.pattern:has(option.invalid:checked) { color: var(--danger); border-color: var(--danger);
+                                               background-color: var(--danger-soft); font-weight: 650; }
+  input.count { width: 4.6em; font-variant-numeric: tabular-nums; }
+  input:disabled { opacity: 0.4; cursor: not-allowed; }
+  td.dates { min-width: 18em; }
+  .out { font-variant-numeric: tabular-nums; font-size: 0.88rem; }
+  input.manual { width: 100%; min-width: 18em; font-variant-numeric: tabular-nums; }
+  input.manual.bad { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+  .msg { color: var(--danger); font-size: 0.8rem; margin-top: 5px; }
+  .msg:empty { display: none; }
+  @media (max-width: 640px) {
+    .actions { margin-left: 0; width: 100%; }
+    .table-card { max-height: none; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>Model Events <span class="count">({{ events|length }})</span></h1>
-  <form method="get" action="/">
+<div class="wrap">
+<header class="top">
+  <div class="title">
+    <div class="mark" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="3"/>
+        <path d="M8 2v4M16 2v4M3 10h18"/><path d="M15.5 14.5a3.5 3.5 0 1 1-1-2.5"/><path d="M15 11v2.2h-2.2"/></svg>
+    </div>
+    <div>
+      <h1>Model Events</h1>
+      <p class="sub">Plan recurring classes from your Wild Apricot model events</p>
+    </div>
+  </div>
+  <div class="stats">
+    <span class="stat"><b>{{ events|length }}</b>events</span>
+    <span class="stat"><b>{{ stats.patterned }}</b>on a pattern</span>
+    <span class="stat"><b>{{ stats.manual }}</b>manual</span>
+    {% if stats.invalid %}<span class="stat warn"><b>{{ stats.invalid }}</b>invalid tag{{ "s" if stats.invalid != 1 }}</span>{% endif %}
+  </div>
+</header>
+<section class="toolbar" aria-label="Controls">
+  <form class="start-form" method="get" action="/">
     <label>Start date <input type="date" name="start" value="{{ start }}"></label>
     <button class="btn" type="submit">Update</button>
   </form>
-  <input id="filter" type="search" placeholder="Filter by name…">
-  <a class="btn" href="/?refresh=1&start={{ start }}">Refresh</a>
-  <button class="btn" id="download-excel" type="button">Download Excel</button>
-  <a class="btn" href="/events.json">JSON</a>
-  <button class="btn" id="create-events" type="button">Create Events</button>
-</header>
+  <input id="filter" class="search" type="search" placeholder="Filter by name…" aria-label="Filter by name">
+  <div class="actions">
+    <span id="selected-count" class="selected" aria-live="polite"></span>
+    <a class="btn ghost" href="/?refresh=1&start={{ start }}">Refresh</a>
+    <a class="btn ghost" href="/events.json">JSON</a>
+    <button class="btn" id="download-excel" type="button">Download Excel</button>
+    <button class="btn primary" id="create-events" type="button">Create Events</button>
+  </div>
+</section>
 <form id="create-form" method="post" action="/create-events" target="_blank" hidden>
   <input type="hidden" name="selection">
 </form>
 {% if error %}<div class="error">{{ error }}</div>{% else %}
+<div class="table-card">
 <table id="events">
   <thead><tr><th><input id="include-all" type="checkbox" aria-label="Check or uncheck all shown events"></th><th>Name</th><th>Start time</th><th>End time</th><th>Pattern</th><th>Dates to list</th><th>Recurring Dates</th></tr></thead>
   <tbody>
@@ -112,7 +212,7 @@ PAGE = r"""<!doctype html>
     {% set chosen = row_patterns.get(e.Id, "") %}
     <tr data-id="{{ e.Id }}">
       <td><input class="include" type="checkbox"{% if chosen not in ("", "INVALID", "manual") %} checked{% endif %} aria-label="Include {{ display_name(e.Name) }}"></td>
-      <td>{{ display_name(e.Name) }}</td>
+      <td class="name">{{ display_name(e.Name) }}</td>
       <td class="time">{{ time_of(e.get('StartDate')) }}</td>
       <td class="time">{{ time_of(e.get('EndDate')) }}</td>
       <td>
@@ -133,7 +233,9 @@ PAGE = r"""<!doctype html>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
+</div>
 <script>
   var PATTERNS = {{ js_info|tojson }};
   var MAX_COUNT = {{ max_occurrences }};
@@ -218,6 +320,10 @@ PAGE = r"""<!doctype html>
 
   // The header box is checked when every shown row is, and half-way when only some are.
   function syncAll() {
+    var counter = document.getElementById("selected-count");
+    if (counter) {
+      counter.textContent = document.querySelectorAll("#events tbody input.include:checked").length + " selected";
+    }
     if (!includeAll) { return; }
     var boxes = shownRows().map(function (row) { return row.querySelector("input.include"); });
     var checked = boxes.filter(function (box) { return box.checked; }).length;
@@ -314,38 +420,53 @@ PAGE = r"""<!doctype html>
 """
 
 
-CREATE_PAGE = """<!doctype html>
+CREATE_PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Create Events JSON</title>
-<style>
-  body { font-family: system-ui, sans-serif; margin: 0 16px 32px; color: #222; }
-  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px 0; }
-  h1 { font-size: 1.3rem; margin: 0 auto 0 0; }
-  button, a.btn { font: inherit; padding: 6px 12px; border: 1px solid #bbb; border-radius: 6px;
-                  background: #fff; color: inherit; text-decoration: none; cursor: pointer; }
-  pre { background: #f6f6f6; border: 1px solid #ddd; border-radius: 6px; padding: 12px;
-        overflow: auto; white-space: pre-wrap; word-break: break-word; }
-  .error { color: #b00020; padding: 16px 0; }
-  .note { color: #666; }
+<style>""" + THEME_CSS + r"""
+  .actions { display: flex; gap: 8px; }
+  .note { color: var(--muted); margin: 0 0 12px; }
+  code { font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2);
+         border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; }
+  pre { margin: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+        box-shadow: var(--shadow); padding: 18px 20px; overflow: auto; max-height: calc(100vh - 190px);
+        white-space: pre-wrap; word-break: break-word;
+        font: 0.82rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Create Events JSON <span class="note">({{ count }} events)</span></h1>
-  <button type="button" id="copy">Copy</button>
-  <a class="btn" href="javascript:window.close()">Close</a>
+<div class="wrap">
+<header class="top">
+  <div class="title">
+    <div class="mark" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>
+    </div>
+    <div>
+      <h1>Create Events JSON</h1>
+      <p class="sub">{{ count }} new event{{ "s" if count != 1 }} ready to send</p>
+    </div>
+  </div>
+  <div class="actions">
+    <button class="btn primary" type="button" id="copy">Copy JSON</button>
+    <a class="btn ghost" href="javascript:window.close()">Close</a>
+  </div>
 </header>
-{% if error %}<div class="error">{{ error }}</div>{% else %}
+{% if error %}<div class="error">{{ error }}</div></div>{% else %}
 <p class="note">One body per new event, to send as <code>POST /accounts/{{ account_id }}/events</code>.
 Nothing has been created in Wild Apricot.</p>
 <pre id="json">{{ body }}</pre>
+</div>
 <script>
   document.getElementById("copy").addEventListener("click", function () {
-    navigator.clipboard.writeText(document.getElementById("json").textContent);
-    this.textContent = "Copied";
+    var button = this;
+    navigator.clipboard.writeText(document.getElementById("json").textContent).then(function () {
+      button.textContent = "Copied ✓";
+      setTimeout(function () { button.textContent = "Copy JSON"; }, 1800);
+    });
   });
 </script>
 {% endif %}
@@ -494,12 +615,19 @@ def index():
     no_dates = {"dates": [], "default": DEFAULT_OCCURRENCES}
     js_info = {**pattern_info, "INVALID": no_dates, "manual": no_dates}
     row_patterns = {e["Id"]: tag_pattern(e, patterns) for e in events}
+    choices = list(row_patterns.values())
+    stats = {
+        "manual": choices.count("manual"),
+        "invalid": choices.count("INVALID"),
+        "patterned": sum(1 for c in choices if c not in ("manual", "INVALID", "")),
+    }
     return render_template_string(
         PAGE,
         display_name=display_name,
         time_of=time_of,
         js_info=js_info,
         row_patterns=row_patterns,
+        stats=stats,
         events=events,
         error=error,
         start=start.isoformat(),
