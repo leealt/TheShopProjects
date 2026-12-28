@@ -1,4 +1,13 @@
-// Azure App Service (Linux, Python) for the Model Events web app.
+// Azure App Service (Linux, Python) for the Model Events web app, with the Wild Apricot
+// API key in a private Key Vault.
+//
+//   Internet ──HTTPS──▶ Web app ──VNet integration──▶ snet-app ┐
+//                                                              │  vnet (10.20.0.0/16)
+//                       Key Vault ◀──private endpoint── snet-private-endpoints ┘
+//
+// The Key Vault has public network access turned off: the only way in is its private
+// endpoint inside the virtual network, which the web app reaches through VNet integration.
+// The web app signs in to the vault with its own managed identity (no password anywhere).
 //
 // Deploy with infra/deploy.sh, which creates the resource group, runs this template,
 // and uploads the code. To run the template by hand:
@@ -13,15 +22,14 @@ param appName string
 @description('Azure region for every resource. Defaults to the resource group\'s region.')
 param location string = resourceGroup().location
 
-@description('App Service plan size. B1 is the cheapest tier that stays always on; F1 is free but sleeps and has daily CPU limits.')
+@description('App Service plan size. VNet integration (needed to reach the private Key Vault) is not available on the free F1 tier, so B1 is the smallest.')
 @allowed([
-  'F1'
   'B1'
   'B2'
   'S1'
   'P0v3'
 ])
-param skuName string = 'F1'
+param skuName string = 'B1'
 
 @description('Python version on the App Service Linux image.')
 @allowed([
@@ -34,9 +42,22 @@ param pythonVersion string = '3.13'
 @description('Time zone the app runs in, so "today" (the default start date) matches yours. An IANA name such as America/Chicago.')
 param timeZone string = 'America/Chicago'
 
-@description('Wild Apricot API key. Stored as an app setting (encrypted at rest) and read by the app as WA_API_KEY.')
+@description('Wild Apricot API key. Stored only as a Key Vault secret; the app reads it from there.')
 @secure()
 param waApiKey string
+
+@description('Key Vault name (3-24 letters, digits and hyphens, unique across Azure). Leave blank for a generated name.')
+@maxLength(24)
+param keyVaultName string = ''
+
+@description('Address space of the virtual network.')
+param vnetAddressPrefix string = '10.20.0.0/16'
+
+@description('Subnet the web app connects through (VNet integration).')
+param appSubnetPrefix string = '10.20.1.0/26'
+
+@description('Subnet holding the Key Vault private endpoint.')
+param privateEndpointSubnetPrefix string = '10.20.2.0/27'
 
 @description('Client (application) ID of a Microsoft Entra app registration. When set, everyone must sign in with a Microsoft account from your tenant before seeing the page. Leave blank to skip sign-in (not recommended: the page shows your Wild Apricot data).')
 param authClientId string = ''
@@ -48,13 +69,27 @@ param authClientSecret string = ''
 @description('Optional public IP addresses or CIDR ranges allowed to reach the site, e.g. [\'203.0.113.7/32\']. Empty allows any address.')
 param allowedIpRanges array = []
 
+var vaultName = empty(keyVaultName) ? 'kv-${uniqueString(resourceGroup().id, appName)}' : keyVaultName
+var secretName = 'wa-api-key'
+// Built-in role "Key Vault Secrets User": read secret values, nothing else.
+var keyVaultSecretsUserRoleId = '4633458b-17de-408a-b874-0445c86b69e6'
 var useAuth = !empty(authClientId)
 var authSecretSetting = 'MICROSOFT_PROVIDER_AUTHENTICATION_SECRET'
 
 var baseSettings = [
   {
-    name: 'WA_API_KEY'
-    value: waApiKey
+    // The app reads the API key from this vault (wildApricotCommon.get_api_key).
+    name: 'KEY_VAULT_URL'
+    value: keyVault.properties.vaultUri
+  }
+  {
+    name: 'WA_API_KEY_SECRET_NAME'
+    value: secretName
+  }
+  {
+    // Look names up with Azure DNS, which knows the vault's private address.
+    name: 'WEBSITE_DNS_SERVER'
+    value: '168.63.129.16'
   }
   {
     // Install requirements.txt on the server during zip deploy.
@@ -84,6 +119,179 @@ var ipRules = [
   }
 ]
 
+// ---------- Network
+
+resource nsgApp 'Microsoft.Network/networkSecurityGroups@2023-11-01' = {
+  name: '${appName}-snet-app-nsg'
+  location: location
+}
+
+resource nsgPrivateEndpoints 'Microsoft.Network/networkSecurityGroups@2023-11-01' = {
+  name: '${appName}-snet-pe-nsg'
+  location: location
+  properties: {
+    securityRules: [
+      {
+        // Only the web app's subnet may reach the vault's private endpoint.
+        name: 'allow-app-subnet-https'
+        properties: {
+          priority: 100
+          direction: 'Inbound'
+          access: 'Allow'
+          protocol: 'Tcp'
+          sourceAddressPrefix: appSubnetPrefix
+          sourcePortRange: '*'
+          destinationAddressPrefix: privateEndpointSubnetPrefix
+          destinationPortRange: '443'
+        }
+      }
+      {
+        name: 'deny-vnet-inbound'
+        properties: {
+          priority: 4000
+          direction: 'Inbound'
+          access: 'Deny'
+          protocol: '*'
+          sourceAddressPrefix: 'VirtualNetwork'
+          sourcePortRange: '*'
+          destinationAddressPrefix: '*'
+          destinationPortRange: '*'
+        }
+      }
+    ]
+  }
+}
+
+resource vnet 'Microsoft.Network/virtualNetworks@2023-11-01' = {
+  name: '${appName}-vnet'
+  location: location
+  properties: {
+    addressSpace: {
+      addressPrefixes: [
+        vnetAddressPrefix
+      ]
+    }
+    subnets: [
+      {
+        name: 'snet-app'
+        properties: {
+          addressPrefix: appSubnetPrefix
+          networkSecurityGroup: {
+            id: nsgApp.id
+          }
+          delegations: [
+            {
+              name: 'app-service'
+              properties: {
+                serviceName: 'Microsoft.Web/serverFarms'
+              }
+            }
+          ]
+        }
+      }
+      {
+        name: 'snet-private-endpoints'
+        properties: {
+          addressPrefix: privateEndpointSubnetPrefix
+          networkSecurityGroup: {
+            id: nsgPrivateEndpoints.id
+          }
+          // Apply the subnet's NSG rules to private endpoint traffic too.
+          privateEndpointNetworkPolicies: 'Enabled'
+        }
+      }
+    ]
+  }
+}
+
+// ---------- Key Vault (private)
+
+resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: vaultName
+  location: location
+  properties: {
+    tenantId: tenant().tenantId
+    sku: {
+      family: 'A'
+      name: 'standard'
+    }
+    enableRbacAuthorization: true
+    enableSoftDelete: true
+    softDeleteRetentionInDays: 7
+    publicNetworkAccess: 'Disabled'
+    networkAcls: {
+      defaultAction: 'Deny'
+      bypass: 'None'
+    }
+  }
+}
+
+// Written through Azure Resource Manager, so it works even though the vault is private.
+resource apiKeySecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: secretName
+  properties: {
+    value: waApiKey
+    contentType: 'Wild Apricot API key'
+  }
+}
+
+resource privateDnsZone 'Microsoft.Network/privateDnsZones@2020-06-01' = {
+  name: 'privatelink.vaultcore.azure.net'
+  location: 'global'
+}
+
+resource privateDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = {
+  parent: privateDnsZone
+  name: '${appName}-vnet-link'
+  location: 'global'
+  properties: {
+    registrationEnabled: false
+    virtualNetwork: {
+      id: vnet.id
+    }
+  }
+}
+
+resource keyVaultEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = {
+  name: '${vaultName}-pe'
+  location: location
+  properties: {
+    subnet: {
+      id: vnet.properties.subnets[1].id
+    }
+    privateLinkServiceConnections: [
+      {
+        name: 'key-vault'
+        properties: {
+          privateLinkServiceId: keyVault.id
+          groupIds: [
+            'vault'
+          ]
+        }
+      }
+    ]
+  }
+}
+
+// <vault>.vault.azure.net resolves to the endpoint's private address inside the VNet.
+resource keyVaultDns 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2023-11-01' = {
+  parent: keyVaultEndpoint
+  name: 'default'
+  properties: {
+    privateDnsZoneConfigs: [
+      {
+        name: 'vaultcore'
+        properties: {
+          privateDnsZoneId: privateDnsZone.id
+        }
+      }
+    ]
+  }
+}
+
+// ---------- App Service
+
 resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
   name: '${appName}-plan'
   location: location
@@ -100,14 +308,21 @@ resource site 'Microsoft.Web/sites@2023-12-01' = {
   name: appName
   location: location
   kind: 'app,linux'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     serverFarmId: plan.id
     httpsOnly: true
     clientAffinityEnabled: false
+    virtualNetworkSubnetId: vnet.properties.subnets[0].id
+    // Only private (10.x) traffic, such as the Key Vault, goes through the VNet; calls to
+    // Wild Apricot go straight out to the internet.
+    vnetRouteAllEnabled: false
     siteConfig: {
       linuxFxVersion: 'PYTHON|${pythonVersion}'
       appCommandLine: 'gunicorn --bind=0.0.0.0:8000 --timeout 120 getWildApricotEventsWeb:app'
-      alwaysOn: skuName != 'F1'
+      alwaysOn: true
       ftpsState: 'Disabled'
       minTlsVersion: '1.2'
       http20Enabled: true
@@ -117,6 +332,21 @@ resource site 'Microsoft.Web/sites@2023-12-01' = {
       // Leave the deployment (scm) site reachable so zip deploy still works from anywhere.
       scmIpSecurityRestrictionsUseMain: false
     }
+  }
+  dependsOn: [
+    keyVaultDns
+    privateDnsLink
+  ]
+}
+
+// Let the web app's managed identity read the vault's secrets.
+resource secretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: keyVault
+  name: guid(keyVault.id, site.id, keyVaultSecretsUserRoleId)
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', keyVaultSecretsUserRoleId)
+    principalId: site.identity.principalId
+    principalType: 'ServicePrincipal'
   }
 }
 
@@ -178,3 +408,4 @@ resource auth 'Microsoft.Web/sites/config@2023-12-01' = if (useAuth) {
 
 output url string = 'https://${site.properties.defaultHostName}'
 output hostName string = site.properties.defaultHostName
+output keyVaultName string = keyVault.name

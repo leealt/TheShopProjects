@@ -1,10 +1,12 @@
 """Shared helpers for the Wild Apricot event scripts.
 
 Used by getWildApricotEvents.py (command line) and getWildApricotEventsWeb.py (web).
-Needs WA_API_KEY in the environment or a .env file.
+The Wild Apricot API key comes from Azure Key Vault when KEY_VAULT_URL is set (as it is
+on Azure), otherwise from WA_API_KEY in the environment or a .env file.
 """
 import base64
 import copy
+import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -14,6 +16,44 @@ from dotenv import load_dotenv
 from openpyxl import Workbook
 
 load_dotenv()
+
+DEFAULT_SECRET_NAME = "wa-api-key"
+_api_key_cache = {}
+
+
+def get_api_key():
+    """The Wild Apricot API key.
+
+    With KEY_VAULT_URL set, the key is read once from that Key Vault (secret named by
+    WA_API_KEY_SECRET_NAME, default "wa-api-key") using the app's managed identity, or
+    your Azure CLI sign-in when run elsewhere. Otherwise it is WA_API_KEY from the
+    environment or .env. Raises RuntimeError when there is no key.
+    """
+    if "key" in _api_key_cache:
+        return _api_key_cache["key"]
+    vault_url = os.environ.get("KEY_VAULT_URL", "").strip()
+    if vault_url:
+        try:  # only needed on Azure, so imported only then
+            from azure.identity import DefaultAzureCredential
+            from azure.keyvault.secrets import SecretClient
+        except ImportError as exc:
+            raise RuntimeError(
+                "KEY_VAULT_URL is set but azure-identity and azure-keyvault-secrets are not installed"
+            ) from exc
+        name = os.environ.get("WA_API_KEY_SECRET_NAME", "").strip() or DEFAULT_SECRET_NAME
+        try:
+            key = SecretClient(vault_url, DefaultAzureCredential()).get_secret(name).value
+        except Exception as exc:
+            raise RuntimeError(f"Could not read secret {name!r} from Key Vault {vault_url}: {exc}") from exc
+        if not key:
+            raise RuntimeError(f"Secret {name!r} in Key Vault {vault_url} is empty")
+    else:
+        key = os.environ.get("WA_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("Set WA_API_KEY in .env, or KEY_VAULT_URL to read it from Key Vault")
+    _api_key_cache["key"] = key
+    return key
+
 
 AUTH_URL = "https://oauth.wildapricot.org/auth/token"
 API_BASE = "https://api.wildapricot.org/v2.2"

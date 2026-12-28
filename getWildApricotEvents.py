@@ -12,9 +12,9 @@ Usage:
 """
 import argparse
 import json
-import os
 
 from wildApricotCommon import (
+    get_api_key,
     display_name,
     DEFAULT_OCCURRENCES,
     DEFAULT_WEEK,
@@ -114,9 +114,10 @@ def main():
         week, weekday = prompt_weekday_and_week(args)
         recurring = recurring_dates(start, week, prompt_occurrences(args), weekday)
 
-    api_key = os.environ.get("WA_API_KEY")
-    if not api_key:
-        raise SystemExit("Set the WA_API_KEY environment variable.")
+    try:
+        api_key = get_api_key()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc))
 
     session = make_session(api_key)
     events = get_model_events(session, get_account_id(session))

@@ -12,13 +12,13 @@ The API key stays on the server; the browser only sees the event data.
 """
 import io
 import json
-import os
 import time
 from datetime import date, datetime
 
 from flask import Flask, jsonify, render_template_string, request, send_file
 
 from wildApricotCommon import (
+    get_api_key,
     DATE_FORMAT,
     DEFAULT_OCCURRENCES,
     MAX_OCCURRENCES,
@@ -46,10 +46,7 @@ _cache = {"time": 0.0, "events": []}
 
 def load_events(refresh=False):
     if refresh or time.time() - _cache["time"] > CACHE_SECONDS:
-        api_key = os.environ.get("WA_API_KEY")
-        if not api_key:
-            raise RuntimeError("WA_API_KEY is not set in .env")
-        session = make_session(api_key)
+        session = make_session(get_api_key())
         events = get_model_events(session, get_account_id(session))
         _cache["events"] = events
         _cache["time"] = time.time()
@@ -526,7 +523,7 @@ def build_bodies(selection):
     unknown = [event_id for event_id, *_ in selection if event_id not in known]
     if unknown:
         raise ValueError(f"unknown events {unknown}")
-    session = make_session(os.environ["WA_API_KEY"])
+    session = make_session(get_api_key())
     account_id = get_account_id(session)
     bodies = []
     for event_id, dates, start_time, end_time in selection:

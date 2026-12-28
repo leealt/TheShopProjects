@@ -5,3 +5,5 @@ flask
 python-dateutil
 gunicorn
 tzdata
+azure-identity
+azure-keyvault-secrets

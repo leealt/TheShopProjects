@@ -9,18 +9,18 @@
 #   RESOURCE_GROUP  resource group to use or create         (default: theshop-events-rg)
 #   LOCATION        Azure region for a new resource group   (default: westus2)
 #   APP_NAME        web app name, <name>.azurewebsites.net  (default: theshop-events-<hash>)
-#   SKU             App Service plan size: F1, B1, B2, S1, P0v3  (default: F1)
+#   SKU             App Service plan size: B1, B2, S1, P0v3  (default: B1; F1 cannot reach the private Key Vault)
 #   TIME_ZONE       IANA time zone for "today"              (default: America/Chicago)
 #   AUTH            1 = require Microsoft Entra sign-in, 0 = no sign-in  (default: 1)
 #   ALLOWED_IPS     comma-separated IPs/CIDRs allowed in; empty = any    (default: empty)
-#   WA_API_KEY      Wild Apricot API key                    (default: read from .env)
+#   WA_API_KEY      Wild Apricot API key, stored in Key Vault (default: read from .env)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 RESOURCE_GROUP="${RESOURCE_GROUP:-theshop-events-rg}"
 LOCATION="${LOCATION:-westus2}"
-SKU="${SKU:-F1}"
+SKU="${SKU:-B1}"
 TIME_ZONE="${TIME_ZONE:-America/Chicago}"
 AUTH="${AUTH:-1}"
 ALLOWED_IPS="${ALLOWED_IPS:-}"
