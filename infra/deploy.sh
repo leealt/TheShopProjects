@@ -9,7 +9,7 @@
 #   RESOURCE_GROUP  resource group to use or create         (default: theshop-events-rg)
 #   LOCATION        Azure region for a new resource group   (default: eastus)
 #   APP_NAME        web app name, <name>.azurewebsites.net  (default: theshop-events-<hash>)
-#   SKU             App Service plan size: F1, B1, B2, S1, P0v3  (default: B1)
+#   SKU             App Service plan size: F1, B1, B2, S1, P0v3  (default: F1)
 #   TIME_ZONE       IANA time zone for "today"              (default: America/Chicago)
 #   AUTH            1 = require Microsoft Entra sign-in, 0 = no sign-in  (default: 1)
 #   ALLOWED_IPS     comma-separated IPs/CIDRs allowed in; empty = any    (default: empty)
@@ -20,7 +20,7 @@ cd "$(dirname "$0")/.."
 
 RESOURCE_GROUP="${RESOURCE_GROUP:-theshop-events-rg}"
 LOCATION="${LOCATION:-eastus}"
-SKU="${SKU:-B1}"
+SKU="${SKU:-F1}"
 TIME_ZONE="${TIME_ZONE:-America/Chicago}"
 AUTH="${AUTH:-1}"
 ALLOWED_IPS="${ALLOWED_IPS:-}"

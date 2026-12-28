@@ -21,7 +21,7 @@ param location string = resourceGroup().location
   'S1'
   'P0v3'
 ])
-param skuName string = 'B1'
+param skuName string = 'F1'
 
 @description('Python version on the App Service Linux image.')
 @allowed([
