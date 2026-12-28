@@ -12,10 +12,12 @@ The API key stays on the server; the browser only sees the event data.
 """
 import io
 import json
+import secrets
 import time
 from datetime import date, datetime
+from urllib.parse import urlsplit
 
-from flask import Flask, jsonify, render_template_string, request, send_file
+from flask import Flask, abort, g, jsonify, render_template_string, request, send_file
 
 from wildApricotCommon import (
     get_api_key,
@@ -40,8 +42,65 @@ from recurrencePatterns import load_patterns
 
 CACHE_SECONDS = 600  # re-use fetched events for 10 minutes
 
+# Limits on what one Create Events / Download Excel request may ask for, so a request can't
+# trigger an unbounded number of Wild Apricot calls or an enormous file.
+MAX_SELECTED_EVENTS = 50
+MAX_DATES_PER_EVENT = 60
+MAX_NEW_EVENTS = 500
+
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 128 * 1024  # posted forms are tiny; refuse anything big
 _cache = {"time": 0.0, "events": []}
+
+# Where a form may send the browser: this app, plus Microsoft sign-in, which App Service
+# Authentication redirects to when a session has expired.
+FORM_TARGETS = "'self' https://login.microsoftonline.com"
+
+
+UNAVAILABLE = "Could not reach Wild Apricot or the API key. The details are in the app's log."
+
+
+class SelectionError(ValueError):
+    """A problem with what the browser sent. Its message is safe to show on the page."""
+
+
+@app.before_request
+def security_checks():
+    """Give each response a fresh nonce for its inline script and style, and refuse
+    cross-site form posts (CSRF): a POST must come from one of this app's own pages."""
+    g.csp_nonce = secrets.token_urlsafe(16)
+    if request.method == "POST":
+        source = request.headers.get("Origin") or request.headers.get("Referer") or ""
+        if urlsplit(source).netloc != request.host:
+            app.logger.warning("Refused a POST to %s from %r", request.path, source)
+            abort(403, "Requests must come from this app's own pages.")
+
+
+@app.context_processor
+def template_globals():
+    return {"csp_nonce": g.get("csp_nonce", "")}
+
+
+@app.after_request
+def security_headers(response):
+    """Browser protections for every response."""
+    nonce = g.get("csp_nonce", "")
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'none'; "
+        f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+        "img-src 'self' data:; "
+        f"form-action {FORM_TARGETS}; "
+        "frame-ancestors 'none'; base-uri 'none'"
+    )
+    response.headers["X-Frame-Options"] = "DENY"  # no embedding in other sites
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cache-Control"] = "no-store"  # pages hold member data
+    # Behind App Service, HTTPS ends at Azure's front end, which says so in this header.
+    if request.is_secure or request.headers.get("X-Forwarded-Proto") == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return response
 
 
 def load_events(refresh=False):
@@ -110,7 +169,7 @@ PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model Events</title>
-<style>""" + THEME_CSS + r"""
+<style nonce="{{ csp_nonce }}">""" + THEME_CSS + r"""
   .stats { display: flex; flex-wrap: wrap; gap: 8px; }
   .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
           padding: 5px 12px; font-size: 0.85rem; color: var(--muted); }
@@ -233,9 +292,10 @@ PAGE = r"""<!doctype html>
 </div>
 {% endif %}
 </div>
-<script>
+<script nonce="{{ csp_nonce }}">
   var PATTERNS = {{ js_info|tojson }};
   var MAX_COUNT = {{ max_occurrences }};
+  var MAX_DATES = {{ max_dates_per_event }};
 
   // Earlier versions remembered each row's choices in the browser; clear what they left behind.
   try { localStorage.removeItem("eventPatterns"); } catch (e) { /* storage unavailable */ }
@@ -271,6 +331,7 @@ PAGE = r"""<!doctype html>
       seen[date] = true;
       dates.push(date);
     }
+    if (dates.length > MAX_DATES) { return { dates: [], error: "At most " + MAX_DATES + " dates per event." }; }
     return { dates: dates, error: "" };
   }
 
@@ -423,7 +484,7 @@ CREATE_PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Create Events JSON</title>
-<style>""" + THEME_CSS + r"""
+<style nonce="{{ csp_nonce }}">""" + THEME_CSS + r"""
   .actions { display: flex; gap: 8px; }
   .note { color: var(--muted); margin: 0 0 12px; }
   code { font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2);
@@ -449,7 +510,7 @@ CREATE_PAGE = r"""<!doctype html>
   </div>
   <div class="actions">
     <button class="btn primary" type="button" id="copy">Copy JSON</button>
-    <a class="btn ghost" href="javascript:window.close()">Close</a>
+    <button class="btn ghost" type="button" id="close">Close</button>
   </div>
 </header>
 {% if error %}<div class="error">{{ error }}</div></div>{% else %}
@@ -457,16 +518,20 @@ CREATE_PAGE = r"""<!doctype html>
 Nothing has been created in Wild Apricot.</p>
 <pre id="json">{{ body }}</pre>
 </div>
-<script>
-  document.getElementById("copy").addEventListener("click", function () {
+{% endif %}
+<script nonce="{{ csp_nonce }}">
+  document.getElementById("close").addEventListener("click", function () { window.close(); });
+  var json = document.getElementById("json");
+  var copy = document.getElementById("copy");
+  if (!json) { copy.disabled = true; }
+  copy.addEventListener("click", function () {
     var button = this;
-    navigator.clipboard.writeText(document.getElementById("json").textContent).then(function () {
+    navigator.clipboard.writeText(json.textContent).then(function () {
       button.textContent = "Copied ✓";
       setTimeout(function () { button.textContent = "Copy JSON"; }, 1800);
     });
   });
 </script>
-{% endif %}
 </body>
 </html>
 """
@@ -484,17 +549,37 @@ def parse_selection(text):
     """Parse the posted selection into (id, [date, ...], start_time, end_time) tuples.
 
     The text is [{"id": 1, "dates": ["MM-DD-YYYY", ...], "start": "HH:MM", "end": "HH:MM"}, ...];
-    a blank or missing time means "keep the model event's".
+    a blank or missing time means "keep the model event's". Raises SelectionError for
+    anything malformed or over the limits.
     """
-    data = json.loads(text)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise SelectionError("The selection wasn't valid. Reload the page and try again.")
     if not isinstance(data, list) or not data:
-        raise ValueError("nothing selected")
-    selection = []
+        raise SelectionError("Nothing was selected.")
+    if len(data) > MAX_SELECTED_EVENTS:
+        raise SelectionError(f"Select at most {MAX_SELECTED_EVENTS} events at a time.")
+    selection, seen, total = [], set(), 0
     for item in data:
-        dates = [datetime.strptime(d, DATE_FORMAT).date() for d in item["dates"]]
-        selection.append(
-            (int(item["id"]), dates, parse_time(item.get("start")), parse_time(item.get("end")))
-        )
+        try:
+            event_id = int(item["id"])
+            raw_dates = item["dates"]
+            if not isinstance(raw_dates, list):
+                raise TypeError
+            dates = [datetime.strptime(d, DATE_FORMAT).date() for d in raw_dates]
+            start, end = parse_time(item.get("start")), parse_time(item.get("end"))
+        except (KeyError, TypeError, ValueError):
+            raise SelectionError("The selection wasn't valid. Reload the page and try again.")
+        if event_id in seen:
+            raise SelectionError("An event was selected twice. Reload the page and try again.")
+        if len(dates) > MAX_DATES_PER_EVENT:
+            raise SelectionError(f"Give each event at most {MAX_DATES_PER_EVENT} dates.")
+        seen.add(event_id)
+        total += len(dates)
+        selection.append((event_id, dates, start, end))
+    if total > MAX_NEW_EVENTS:
+        raise SelectionError(f"That's {total} new events; make at most {MAX_NEW_EVENTS} at a time.")
     return selection
 
 
@@ -520,9 +605,8 @@ def tag_pattern(event, patterns):
 def build_bodies(selection):
     """Return (account_id, bodies): the JSON body for each new event in the selection."""
     known = {e["Id"] for e in load_events()}
-    unknown = [event_id for event_id, *_ in selection if event_id not in known]
-    if unknown:
-        raise ValueError(f"unknown events {unknown}")
+    if any(event_id not in known for event_id, *_ in selection):
+        raise SelectionError("Some selected events are no longer model events. Refresh the page.")
     session = make_session(get_api_key())
     account_id = get_account_id(session)
     bodies = []
@@ -534,11 +618,15 @@ def build_bodies(selection):
 
 @app.route("/create-events", methods=["POST"])
 def create_events():
+    bodies, account_id, error = [], "", None
+    selection = request.form.get("selection", "")  # outside the try: an oversized post is a 413
     try:
-        account_id, bodies = build_bodies(parse_selection(request.form.get("selection", "")))
-        error = None
-    except Exception as exc:  # bad selection or an API problem: show it on the page
-        bodies, account_id, error = [], "", f"Could not build the events: {exc}"
+        account_id, bodies = build_bodies(parse_selection(selection))
+    except SelectionError as exc:  # our own message about the selection
+        error = str(exc)
+    except Exception:  # an API or Key Vault problem: details go to the log, not the page
+        app.logger.exception("Could not build the events")
+        error = UNAVAILABLE
     return render_template_string(
         CREATE_PAGE,
         count=len(bodies),
@@ -591,13 +679,15 @@ def index():
         # By the name as shown (ignoring case), then by the start time shown.
         events = sorted(events, key=lambda e: (display_name(e["Name"]).casefold(), time_of(e.get("StartDate"))))
         error = None
-    except Exception as exc:  # show API/auth problems in the page
-        events, error = [], f"Could not load events: {exc}"
+    except Exception:  # an API or Key Vault problem: details go to the log, not the page
+        app.logger.exception("Could not load events")
+        events, error = [], UNAVAILABLE
     try:
         patterns = load_patterns()
-    except (OSError, ValueError) as exc:  # keep the page working without the patterns
+    except (OSError, ValueError):  # keep the page working without the patterns
+        app.logger.exception("Could not load the recurrence patterns")
         patterns = {}
-        error = error or f"Could not load recurrence patterns: {exc}"
+        error = error or "Could not load the recurrence patterns. The details are in the app's log."
     # Dates for each choice up to the maximum, so a row can show any number of them.
     def formatted(dates):
         return [d.strftime(DATE_FORMAT) for d in dates]
@@ -630,6 +720,7 @@ def index():
         start=start.isoformat(),
         pattern_info=pattern_info,
         max_occurrences=MAX_OCCURRENCES,
+        max_dates_per_event=MAX_DATES_PER_EVENT,
         pattern_summaries={name: p.description or p.summary() for name, p in patterns.items()},
     )
 
@@ -644,10 +735,14 @@ def download_xlsx():
     buf = io.BytesIO()
     if request.method == "POST":
         # The checked rows, one Excel row per new event: everything in the Create Events JSON.
+        selection = request.form.get("selection", "")  # outside the try: an oversized post is a 413
         try:
-            _, bodies = build_bodies(parse_selection(request.form.get("selection", "")))
-        except Exception as exc:  # bad selection or an API problem
-            return f"Could not build the Excel file: {exc}", 400
+            _, bodies = build_bodies(parse_selection(selection))
+        except SelectionError as exc:
+            return str(exc), 400, {"Content-Type": "text/plain; charset=utf-8"}
+        except Exception:
+            app.logger.exception("Could not build the Excel file")
+            return UNAVAILABLE, 502, {"Content-Type": "text/plain; charset=utf-8"}
         write_event_bodies_excel(bodies, buf)
     else:  # a plain link: every event, using the page-wide settings in the query string
         write_excel(

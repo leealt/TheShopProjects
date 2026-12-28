@@ -111,7 +111,13 @@ _predeploy_ask() {
 
 echo "Deploy settings (press Enter to keep the value in brackets):"
 _predeploy_ask SUBSCRIPTION "(name or ID)"
+_predeploy_previous_app="${APP_NAME:-}"
 _predeploy_ask APP_NAME "(site: <name>.azurewebsites.net)"
+# The resource group and vault defaults come from the app name. Values left in this terminal
+# by an earlier run belong to the app chosen then, so set them aside if the app changed.
+if [ -n "$_predeploy_previous_app" ] && [ "$_predeploy_previous_app" != "$APP_NAME" ]; then
+  unset RESOURCE_GROUP KEY_VAULT_NAME
+fi
 # The resource group: the one the app is already in (groups can't be renamed), else rg-<app name>.
 _predeploy_default_RESOURCE_GROUP="$(az webapp list --subscription "$SUBSCRIPTION" \
   --query "[?name=='$APP_NAME'].resourceGroup | [0]" -o tsv 2>/dev/null)"
@@ -122,7 +128,10 @@ _predeploy_existing_vault="$(az keyvault list --subscription "$SUBSCRIPTION" \
   --resource-group "$RESOURCE_GROUP" --query '[0].name' -o tsv 2>/dev/null)"
 if [ -n "$_predeploy_existing_vault" ]; then
   _predeploy_default_KEY_VAULT_NAME="$_predeploy_existing_vault"
-elif _predeploy_check KEY_VAULT_NAME "kv-$APP_NAME" 2>/dev/null; then
+elif printf '%s' "kv-$APP_NAME" | grep -Eq '^[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]$' \
+    && ! printf '%s' "kv-$APP_NAME" | grep -q -- '--'; then
+  # Offered even if the name is taken; accepting it runs the full check, which explains
+  # what to do (for one of your own deleted vaults, the purge command).
   _predeploy_default_KEY_VAULT_NAME="kv-$APP_NAME"
 else
   _predeploy_default_KEY_VAULT_NAME="generated"
@@ -148,5 +157,5 @@ echo "Next: ./infra/deploy.sh   (or ./infra/deploy.sh --code-only)"
 
 unset -f _predeploy_check _predeploy_ask
 unset _predeploy_sourced _predeploy_name _predeploy_hint _predeploy_value _predeploy_answer \
-  _predeploy_tidy _predeploy_free _predeploy_existing_vault _predeploy_default_KEY_VAULT_NAME _predeploy_default_RESOURCE_GROUP \
+  _predeploy_tidy _predeploy_free _predeploy_previous_app _predeploy_existing_vault _predeploy_default_KEY_VAULT_NAME _predeploy_default_RESOURCE_GROUP \
   _predeploy_default_SUBSCRIPTION _predeploy_default_APP_NAME _predeploy_default_NETWORK _predeploy_default_TIME_ZONE

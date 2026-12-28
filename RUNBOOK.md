@@ -87,6 +87,12 @@ It listens on this computer only (`127.0.0.1`), because the page shows member da
 
 **Command-line version:** `.venv/bin/python getWildApricotEvents.py` (add `--xlsx events.xlsx` or `--out events.json` to save the output).
 
+**Package versions are pinned.** `requirements.txt` lists exact versions, including the packages they depend on, so Azure installs exactly what you tested. To upgrade:
+1. See what's newer: `.venv/bin/pip list --outdated`.
+2. Change the versions in `requirements.txt`, then run `.venv/bin/pip install -r requirements.txt`.
+3. Test locally with `./start.sh`.
+4. Deploy with `./infra/deploy.sh --code-only`.
+
 ---
 
 ## 4. Azure: how it's built
@@ -321,9 +327,13 @@ The client secret lasts 1 year. Run `./infra/deploy.sh` (the full run) before th
 ```sh
 az webapp log tail --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" -n "${APP_NAME:?run: source infra/predeploy.sh}"
 
-# status 4 = upload succeeded
+# status 4 = upload succeeded, 3 = failed
 az webapp log deployment list --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" -n "${APP_NAME:?run: source infra/predeploy.sh}"
 ```
+
+- **The page shows only a short message when something fails,** such as "Could not reach Wild Apricot or the API key. The details are in the app's log." The full error is in the app's log, which `az webapp log tail` streams live.
+- **The log is kept for 3 days or 35 MB.** It's in the app's `LogFiles` folder, which you can browse in the portal under **Advanced Tools (Kudu) → Log stream**.
+- **Code uploads that time out:** a 504 during `deploy.sh --code-only` usually means your terminal stopped waiting, not that the upload failed. Check `az webapp log deployment list`; status 4 means it worked.
 
 ---
 
@@ -400,15 +410,28 @@ Wait a minute, then run `./infra/deploy.sh --code-only`. Confirm with the `az we
 
 ### 8.4 The page says "Could not load events: WA_API_KEY is not set in .env"
 
-That message comes from **old code**, from before Key Vault was added; the current code says something different. The last code upload didn't succeed (often 8.3). Run `./infra/deploy.sh --code-only`.
+That message comes from **old code**, from before Key Vault was added. The last code upload didn't succeed (often 8.3). Run `./infra/deploy.sh --code-only`.
 
-### 8.5 The page says "Could not read secret 'wa-api-key' from Key Vault …"
+### 8.5 The page says "Could not reach Wild Apricot or the API key. The details are in the app's log."
 
-| Error says | Likely cause | Fix |
+The page shows only that sentence, so error details aren't shown to everyone who signs in. Read the log, for example with `az webapp log tail …` (section 6), then reload the page and look for the most recent error.
+
+| The log says | Likely cause | Fix |
 |---|---|---|
-| Forbidden / 403 | The role assignment hasn't taken effect yet, or is missing | Wait 5 minutes and restart the app. If it persists, run the full deploy again. |
-| Name or connection error | The app can't reach the vault over the network | Check the mode's networking: in `private`, the app needs VNet integration, the private endpoint and the private DNS zone link; in `serviceEndpoint`, the vault rule needs the `snet-app` service endpoint. Re-running the full deploy usually fixes drift. |
+| "Could not read secret 'wa-api-key' …" with Forbidden / 403 | The role assignment hasn't taken effect yet, or is missing | Wait 5 minutes and restart the app. If it persists, run the full deploy again. |
+| "Could not read secret …" with a name or connection error | The app can't reach the vault over the network | Check the mode's networking: in `private`, the app needs VNet integration, the private endpoint and the private DNS zone link; in `serviceEndpoint`, the vault rule needs the `snet-app` service endpoint. Re-running the full deploy usually fixes drift. |
 | "…not installed" | The server didn't install `requirements.txt` | Run `./infra/deploy.sh --code-only` again and check the deployment log. |
+| 401 or 403 from `wildapricot.org` | The Wild Apricot API key is wrong, expired or revoked | Put a working key in `.env` and run the full deploy, then restart the app (section 6). |
+
+### 8.5a Create Events or Download Excel says the selection isn't allowed
+
+These are the app's own limits, so one request can't trigger thousands of Wild Apricot calls:
+- at most **50 events**, **60 dates per event** and **500 new events** per request
+- requests over 128 KB get a "413 Request Entity Too Large" error
+
+Select fewer rows or dates and try again.
+
+"Requests must come from this app's own pages" (403) means the request came from another website, or the browser sent no origin. Open the app's page and use its buttons.
 
 ### 8.6 Deploy fails creating the Key Vault: "already exists in deleted state"
 
@@ -442,4 +465,16 @@ The model event's `recurrence:` tag doesn't match any pattern name in `recurrenc
   - Keep sign-in on (`AUTH=1`), because the page shows Wild Apricot data.
   - Locally, keep the app on `127.0.0.1`.
 - **What's still an app setting:** the sign-in client secret, `MICROSOFT_PROVIDER_AUTHENTICATION_SECRET`. It's encrypted at rest. Moving it into Key Vault too would need extra network routing.
-- **Wild Apricot itself:** the app only reads from it. Creating the events from the generated JSON is a separate, deliberate step.
+- **Wild Apricot itself:** the app only reads from it. Creating the events from the generated JSON is a separate, deliberate step. Use a **read-only** Wild Apricot key if your account offers one, so a leaked key can't change your data.
+- **Who can sign in:** everyone in your Microsoft Entra directory, including every guest. Turn on **Assignment required** to limit it to the people you list (section 6).
+
+### Protections built into the app
+
+| Protection | What it stops |
+|---|---|
+| Excel cells that start with `=`, `+`, `-`, `@`, a tab or a line break are stored as **text**, never formulas | Event text that turns into a formula when someone opens the download (formula injection) |
+| Limits per request: 50 events, 60 dates each, 500 new events, 128 KB | One request triggering an unbounded number of Wild Apricot calls or a huge file |
+| `Content-Security-Policy` with a fresh nonce per page; `X-Frame-Options: DENY`; `nosniff`; `Referrer-Policy`; HSTS on Azure; `Cache-Control: no-store` | Injected scripts, other sites embedding the page, browsers guessing content types, and member data left in browser caches |
+| Form posts must come from the app's own pages (`Origin` or `Referer` check) | Another website making a signed-in browser trigger Create Events or Download Excel (CSRF) |
+| Exact versions in `requirements.txt`, including dependencies | A new or compromised package release going live without being tested |
+| The page shows a short message; details go to the app's log | Internal details (vault address, API errors) shown to everyone who signs in |

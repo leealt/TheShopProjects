@@ -424,6 +424,22 @@ resource scmCreds 'Microsoft.Web/sites/basicPublishingCredentialsPolicies@2023-1
   }
 }
 
+// Keep the app's output (gunicorn and its error log) so problems can be read with
+// "az webapp log tail" or in LogFiles. The pages show only a short message; details go here.
+resource logs 'Microsoft.Web/sites/config@2023-12-01' = {
+  parent: site
+  name: 'logs'
+  properties: {
+    httpLogs: {
+      fileSystem: {
+        enabled: true
+        retentionInDays: 3
+        retentionInMb: 35
+      }
+    }
+  }
+}
+
 // App Service Authentication ("Easy Auth"): sign in with Microsoft Entra before any page loads.
 resource auth 'Microsoft.Web/sites/config@2023-12-01' = if (useAuth) {
   parent: site
