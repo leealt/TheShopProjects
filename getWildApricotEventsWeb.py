@@ -45,8 +45,8 @@ CACHE_SECONDS = 600  # re-use fetched events for 10 minutes
 # Limits on what one Create Events / Download Excel request may ask for, so a request can't
 # trigger an unbounded number of Wild Apricot calls or an enormous file.
 MAX_SELECTED_EVENTS = 50
-MAX_DATES_PER_EVENT = 60
-MAX_NEW_EVENTS = 500
+MAX_DATES_PER_EVENT = 10
+MAX_NEW_EVENTS = 100
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 128 * 1024  # posted forms are tiny; refuse anything big
@@ -719,7 +719,8 @@ def index():
         error=error,
         start=start.isoformat(),
         pattern_info=pattern_info,
-        max_occurrences=MAX_OCCURRENCES,
+        # The "Dates to list" box can't offer more dates than a request may hold.
+        max_occurrences=min(MAX_OCCURRENCES, MAX_DATES_PER_EVENT),
         max_dates_per_event=MAX_DATES_PER_EVENT,
         pattern_summaries={name: p.description or p.summary() for name, p in patterns.items()},
     )

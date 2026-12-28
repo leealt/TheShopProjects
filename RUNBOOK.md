@@ -426,7 +426,7 @@ The page shows only that sentence, so error details aren't shown to everyone who
 ### 8.5a Create Events or Download Excel says the selection isn't allowed
 
 These are the app's own limits, so one request can't trigger thousands of Wild Apricot calls:
-- at most **50 events**, **60 dates per event** and **500 new events** per request
+- at most **50 events**, **10 dates per event** and **100 new events** per request (the "Dates to list" box also stops at 10)
 - requests over 128 KB get a "413 Request Entity Too Large" error
 
 Select fewer rows or dates and try again.
@@ -473,7 +473,7 @@ The model event's `recurrence:` tag doesn't match any pattern name in `recurrenc
 | Protection | What it stops |
 |---|---|
 | Excel cells that start with `=`, `+`, `-`, `@`, a tab or a line break are stored as **text**, never formulas | Event text that turns into a formula when someone opens the download (formula injection) |
-| Limits per request: 50 events, 60 dates each, 500 new events, 128 KB | One request triggering an unbounded number of Wild Apricot calls or a huge file |
+| Limits per request: 50 events, 10 dates each, 100 new events, 128 KB | One request triggering an unbounded number of Wild Apricot calls or a huge file |
 | `Content-Security-Policy` with a fresh nonce per page; `X-Frame-Options: DENY`; `nosniff`; `Referrer-Policy`; HSTS on Azure; `Cache-Control: no-store` | Injected scripts, other sites embedding the page, browsers guessing content types, and member data left in browser caches |
 | Form posts must come from the app's own pages (`Origin` or `Referer` check) | Another website making a signed-in browser trigger Create Events or Download Excel (CSRF) |
 | Exact versions in `requirements.txt`, including dependencies | A new or compromised package release going live without being tested |
