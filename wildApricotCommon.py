@@ -211,6 +211,9 @@ def new_event_body(model_event, new_date, start_time=None, end_time=None):
         for key in READ_ONLY_REGISTRATION_TYPE_KEYS:
             reg_type.pop(key, None)
     body["Name"] = display_name(body.get("Name", ""))
+    # The "recurrence:<pattern>" tag only picks the pattern for the model event.
+    if body.get("Tags"):
+        body["Tags"] = [t for t in body["Tags"] if not str(t).strip().lower().startswith("recurrence:")]
     zone_name = (details.get("TimeZone") or {}).get("ZoneId")
     body["StartDate"], body["EndDate"] = move_to_date(
         model_event["StartDate"], model_event.get("EndDate"), new_date, zone_name, start_time, end_time
