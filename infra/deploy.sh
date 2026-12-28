@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Deploy the Model Events web app to Azure App Service.
+#
+#   az login                       # once
+#   ./infra/deploy.sh              # create or update everything, then upload the code
+#   ./infra/deploy.sh --code-only  # just upload the code again
+#
+# Settings (environment variables, all optional):
+#   RESOURCE_GROUP  resource group to use or create         (default: theshop-events-rg)
+#   LOCATION        Azure region for a new resource group   (default: eastus)
+#   APP_NAME        web app name, <name>.azurewebsites.net  (default: theshop-events-<hash>)
+#   SKU             App Service plan size: F1, B1, B2, S1, P0v3  (default: B1)
+#   TIME_ZONE       IANA time zone for "today"              (default: America/Chicago)
+#   AUTH            1 = require Microsoft Entra sign-in, 0 = no sign-in  (default: 1)
+#   ALLOWED_IPS     comma-separated IPs/CIDRs allowed in; empty = any    (default: empty)
+#   WA_API_KEY      Wild Apricot API key                    (default: read from .env)
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+RESOURCE_GROUP="${RESOURCE_GROUP:-theshop-events-rg}"
+LOCATION="${LOCATION:-eastus}"
+SKU="${SKU:-B1}"
+TIME_ZONE="${TIME_ZONE:-America/Chicago}"
+AUTH="${AUTH:-1}"
+ALLOWED_IPS="${ALLOWED_IPS:-}"
+CODE_ONLY=0
+[[ "${1:-}" == "--code-only" ]] && CODE_ONLY=1
+
+command -v az >/dev/null || { echo "Install the Azure CLI first: brew install azure-cli" >&2; exit 1; }
+command -v zip >/dev/null || { echo "The zip command is needed." >&2; exit 1; }
+SUBSCRIPTION_ID="$(az account show --query id -o tsv 2>/dev/null)" \
+  || { echo "Sign in first: az login" >&2; exit 1; }
+echo "Subscription: $(az account show --query name -o tsv)"
+
+# A stable default name, unique to this subscription and resource group.
+if [[ -z "${APP_NAME:-}" ]]; then
+  APP_NAME="theshop-events-$(printf '%s' "$SUBSCRIPTION_ID/$RESOURCE_GROUP" | shasum | cut -c1-8)"
+fi
+HOST="$APP_NAME.azurewebsites.net"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+if [[ $CODE_ONLY -eq 0 ]]; then
+  # The API key: from the environment, else from .env (never printed).
+  if [[ -z "${WA_API_KEY:-}" && -f .env ]]; then
+    WA_API_KEY="$(sed -n 's/^[[:space:]]*WA_API_KEY[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 \
+      | sed -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")"
+  fi
+  [[ -n "${WA_API_KEY:-}" ]] || { echo "Set WA_API_KEY or put it in .env." >&2; exit 1; }
+
+  echo "Resource group: $RESOURCE_GROUP ($LOCATION)"
+  az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
+
+  AUTH_CLIENT_ID=""
+  AUTH_CLIENT_SECRET=""
+  if [[ "$AUTH" == "1" ]]; then
+    # An app registration in your tenant for sign-in; reused on later runs.
+    REDIRECT="https://$HOST/.auth/login/aad/callback"
+    AUTH_CLIENT_ID="$(az ad app list --display-name "$APP_NAME" --query '[0].appId' -o tsv)"
+    if [[ -z "$AUTH_CLIENT_ID" ]]; then
+      echo "Creating app registration $APP_NAME for sign-in"
+      AUTH_CLIENT_ID="$(az ad app create --display-name "$APP_NAME" \
+        --sign-in-audience AzureADMyOrg \
+        --web-redirect-uris "$REDIRECT" \
+        --enable-id-token-issuance true \
+        --query appId -o tsv)"
+    else
+      echo "Using app registration $APP_NAME ($AUTH_CLIENT_ID)"
+      az ad app update --id "$AUTH_CLIENT_ID" --web-redirect-uris "$REDIRECT" --enable-id-token-issuance true
+    fi
+    # A fresh secret each run; this replaces the registration's older secrets.
+    AUTH_CLIENT_SECRET="$(az ad app credential reset --id "$AUTH_CLIENT_ID" \
+      --display-name "app-service-auth" --years 1 --query password -o tsv 2>/dev/null)"
+  fi
+
+  # Secrets go through a private parameters file, not the command line.
+  PARAMS="$WORK/params.json"
+  ( umask 077
+    WA_API_KEY="$WA_API_KEY" AUTH_CLIENT_SECRET="$AUTH_CLIENT_SECRET" \
+    APP_NAME="$APP_NAME" SKU="$SKU" TIME_ZONE="$TIME_ZONE" \
+    AUTH_CLIENT_ID="$AUTH_CLIENT_ID" ALLOWED_IPS="$ALLOWED_IPS" \
+    python3 - "$PARAMS" <<'PY'
+import json, os, sys
+e = os.environ
+ips = [ip.strip() for ip in e["ALLOWED_IPS"].split(",") if ip.strip()]
+values = {
+    "appName": e["APP_NAME"],
+    "skuName": e["SKU"],
+    "timeZone": e["TIME_ZONE"],
+    "waApiKey": e["WA_API_KEY"],
+    "authClientId": e["AUTH_CLIENT_ID"],
+    "authClientSecret": e["AUTH_CLIENT_SECRET"],
+    "allowedIpRanges": ips,
+}
+with open(sys.argv[1], "w") as f:
+    json.dump({
+        "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+        "contentVersion": "1.0.0.0",
+        "parameters": {k: {"value": v} for k, v in values.items()},
+    }, f)
+PY
+  )
+
+  echo "Deploying infrastructure for $APP_NAME"
+  az deployment group create \
+    --resource-group "$RESOURCE_GROUP" \
+    --name "model-events" \
+    --template-file infra/main.bicep \
+    --parameters "@$PARAMS" \
+    --output none
+  rm -f "$PARAMS"
+fi
+
+# Only the files the app needs: never .env, .venv, or downloaded spreadsheets.
+echo "Packaging code"
+zip -q "$WORK/app.zip" \
+  getWildApricotEventsWeb.py wildApricotCommon.py recurrencePatterns.py \
+  recurrence_patterns.json recurrence_schema.json requirements.txt
+
+echo "Uploading code (the server installs requirements.txt; this takes a few minutes)"
+az webapp deploy \
+  --resource-group "$RESOURCE_GROUP" \
+  --name "$APP_NAME" \
+  --src-path "$WORK/app.zip" \
+  --type zip \
+  --output none
+
+echo "Done: https://$HOST"
