@@ -7,7 +7,7 @@
 #
 # Settings (environment variables, all optional):
 #   RESOURCE_GROUP  resource group to use or create         (default: theshop-events-rg)
-#   LOCATION        Azure region for a new resource group   (default: eastus)
+#   LOCATION        Azure region for a new resource group   (default: westus2)
 #   APP_NAME        web app name, <name>.azurewebsites.net  (default: theshop-events-<hash>)
 #   SKU             App Service plan size: F1, B1, B2, S1, P0v3  (default: F1)
 #   TIME_ZONE       IANA time zone for "today"              (default: America/Chicago)
@@ -19,7 +19,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 RESOURCE_GROUP="${RESOURCE_GROUP:-theshop-events-rg}"
-LOCATION="${LOCATION:-eastus}"
+LOCATION="${LOCATION:-westus2}"
 SKU="${SKU:-F1}"
 TIME_ZONE="${TIME_ZONE:-America/Chicago}"
 AUTH="${AUTH:-1}"
@@ -51,6 +51,12 @@ if [[ $CODE_ONLY -eq 0 ]]; then
   [[ -n "${WA_API_KEY:-}" ]] || { echo "Set WA_API_KEY or put it in .env." >&2; exit 1; }
 
   echo "Resource group: $RESOURCE_GROUP ($LOCATION)"
+  EXISTING_LOCATION="$(az group show --name "$RESOURCE_GROUP" --query location -o tsv 2>/dev/null || true)"
+  if [[ -n "$EXISTING_LOCATION" && "$EXISTING_LOCATION" != "$LOCATION" ]]; then
+    echo "Resource group $RESOURCE_GROUP already exists in $EXISTING_LOCATION, not $LOCATION." >&2
+    echo "Delete it (az group delete -n $RESOURCE_GROUP) or run with LOCATION=$EXISTING_LOCATION." >&2
+    exit 1
+  fi
   az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
 
   AUTH_CLIENT_ID=""
