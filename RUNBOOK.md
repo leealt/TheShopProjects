@@ -16,7 +16,7 @@ How to run, deploy and look after the Model Events web app. It lists The Shop's 
 | Shared code | `wildApricotCommon.py`, `recurrencePatterns.py` |
 | Recurrence patterns | `recurrence_patterns.json` (checked against `recurrence_schema.json`) |
 | Azure template and deploy scripts | `infra/main.bicep`, `infra/deploy.sh`, `infra/predeploy.sh` (sets the deploy settings) |
-| Azure resource group | `theshop-events-rg`, region **West US 2** |
+| Azure resource group | `rg-<APP_NAME>` for new deployments (older ones: `theshop-events-rg`), region **West US 2** |
 | Azure web app | `theshop-events-<hash>`, at `https://theshop-events-<hash>.azurewebsites.net` (the deploy script prints the exact address) |
 | API key, locally | `WA_API_KEY` in `.env` (never committed) |
 | API key, on Azure | Key Vault secret `wa-api-key`, in the vault named by `KEY_VAULT_NAME` |
@@ -149,6 +149,7 @@ It asks for each setting and exports it in that terminal, so every later `deploy
 Deploy settings (press Enter to keep the value in brackets):
 SUBSCRIPTION (name or ID) [<your current subscription's ID>]:
 APP_NAME (site: <name>.azurewebsites.net) [theshop-events-prod]:
+RESOURCE_GROUP (existing or new) [rg-theshop-events-prod]:
 KEY_VAULT_NAME (or: generated) [kv-theshop-events-prod]:
 NETWORK (private, serviceEndpoint or public) [public]:
 TIME_ZONE (IANA time zone) [America/Chicago]:
@@ -156,6 +157,7 @@ TIME_ZONE (IANA time zone) [America/Chicago]:
 
 - **Defaults:**
   - `SUBSCRIPTION`: the Azure CLI's current subscription. You can type a subscription's name or ID; it's checked against your sign-in and exported as the ID. If it isn't found, it lists your subscriptions.
+  - `RESOURCE_GROUP`: the group the app is already in, so an existing app stays where it is; otherwise `rg-<APP_NAME>`, for example `rg-theshop-events-prod`. Resource groups can't be renamed; see "Move to a new resource group".
   - `KEY_VAULT_NAME`:
     - the vault the resource group already has, so an existing app keeps its vault
     - otherwise `kv-<APP_NAME>` when that fits in 24 characters, for example `kv-theshop-events-prod`
@@ -168,7 +170,7 @@ TIME_ZONE (IANA time zone) [America/Chicago]:
 - **Checks answers** and asks again until a value is valid: the name must follow the Azure naming rules, the network must be one of the three modes, and the time zone must be one your computer knows.
 - **Afterwards** it prints the site address and which plan the deploy will pick.
 - **Use `source`** (or `. infra/predeploy.sh`). Run as `./infra/predeploy.sh`, it stops with an error, because a script run normally can't change its terminal's variables.
-- **Other settings:** `SKU`, `RESOURCE_GROUP`, `AUTH` and the rest aren't prompted for. Set them yourself if needed (see Settings below).
+- **Other settings:** `SKU`, `LOCATION`, `AUTH` and the rest aren't prompted for. Set them yourself if needed (see Settings below).
 
 > **Match what's deployed.** If the values differ from the existing deployment, `deploy.sh` builds a **second** set of resources rather than changing the first (see "Choosing the app name"). To keep updating an existing app, enter its current name and network mode at the prompts.
 
@@ -207,7 +209,7 @@ Without the right `APP_NAME`, the code goes to the wrong app, or the upload fail
 | Variable | Default | Meaning |
 |---|---|---|
 | `SUBSCRIPTION` | the Azure CLI's current one (`az account show`) | Subscription to deploy to, by name or ID |
-| `RESOURCE_GROUP` | `theshop-events-rg` | Resource group |
+| `RESOURCE_GROUP` | the group the app is already in, else `rg-<APP_NAME>` (`theshop-events-rg` when `APP_NAME` isn't set either) | Resource group: 1–90 letters, digits, `_ - . ( )`, not ending with `.` |
 | `LOCATION` | `westus2` | Region for a new resource group (see 8.1) |
 | `APP_NAME` | `theshop-events-<hash>` | Site name, `<name>.azurewebsites.net` (see "Choosing the app name") |
 | `NETWORK` | `private` | `private`, `serviceEndpoint` or `public` |
@@ -260,7 +262,7 @@ You can also keep the generated name and add a friendlier address later with a c
 
 ## 6. Routine tasks
 
-> **Before running the commands in sections 6–8,** run `source infra/predeploy.sh` in the same terminal. The commands use the `$SUBSCRIPTION` and `$APP_NAME` it sets, written as `"${SUBSCRIPTION:?run: source infra/predeploy.sh}"`. That form makes the shell **refuse to run the command** when the variable isn't set. (A plain `--subscription ""` would quietly fall back to the Azure CLI's current subscription, which might be the wrong one.) If you use a resource group other than `theshop-events-rg`, change `-g` too.
+> **Before running the commands in sections 6–8,** run `source infra/predeploy.sh` in the same terminal. The commands use the `$SUBSCRIPTION`, `$RESOURCE_GROUP` and `$APP_NAME` it sets, written as `"${SUBSCRIPTION:?run: source infra/predeploy.sh}"`. That form makes the shell **refuse to run the command** when the variable isn't set. (A plain `--subscription ""` would quietly fall back to the Azure CLI's current subscription, which might be the wrong one.)
 
 ### Change the Wild Apricot API key
 
@@ -268,7 +270,7 @@ You can also keep the generated name and add a friendlier address later with a c
 2. Run `./infra/deploy.sh`, the full run, which writes the new key to Key Vault.
 3. Restart the app so it reads the new key:
    ```sh
-   az webapp restart --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g theshop-events-rg -n "${APP_NAME:?run: source infra/predeploy.sh}"
+   az webapp restart --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" -n "${APP_NAME:?run: source infra/predeploy.sh}"
    ```
 
 In `private` mode you can't open the vault from your laptop; that's intended. Change the key through the deploy script.
@@ -317,10 +319,10 @@ The client secret lasts 1 year. Run `./infra/deploy.sh` (the full run) before th
 ### View the app's logs
 
 ```sh
-az webapp log tail --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g theshop-events-rg -n "${APP_NAME:?run: source infra/predeploy.sh}"
+az webapp log tail --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" -n "${APP_NAME:?run: source infra/predeploy.sh}"
 
 # status 4 = upload succeeded
-az webapp log deployment list --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g theshop-events-rg -n "${APP_NAME:?run: source infra/predeploy.sh}"
+az webapp log deployment list --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" -n "${APP_NAME:?run: source infra/predeploy.sh}"
 ```
 
 ---
@@ -330,7 +332,7 @@ az webapp log deployment list --subscription "${SUBSCRIPTION:?run: source infra/
 The template only adds or updates resources; it doesn't remove ones a mode no longer uses. Switching modes on an existing deployment can fail; for example, a private endpoint still sits in the subnet that `serviceEndpoint` mode wants to remove. Start over instead:
 
 ```sh
-az group delete --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n theshop-events-rg --yes
+az group delete --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" --yes
 
 # find the vault's name (kv-...)
 az keyvault list-deleted --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -o table
@@ -346,6 +348,28 @@ To remove everything for good, run the first three commands. Optionally also del
 
 Check the subscription first: `az account show --subscription "$SUBSCRIPTION" --query name -o tsv` prints the name of the one you're about to delete from.
 
+### Move to a new resource group
+
+Resource groups can't be renamed. The deploy scripts keep an existing app in the group it's already in, so moving it to `rg-<APP_NAME>` means starting over in the new group. The app stores nothing besides the API key, and the deploy re-adds that, so you lose nothing.
+
+```sh
+source infra/predeploy.sh     # check the settings show the CURRENT group, and note the vault name
+
+# 1. Remove the old group and free the vault's name
+az group delete --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" --yes
+az keyvault purge --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n "${KEY_VAULT_NAME:?run: source infra/predeploy.sh}"
+
+# 2. Forget the old group, then pick the new one (the prompt now offers rg-<APP_NAME>)
+unset RESOURCE_GROUP
+source infra/predeploy.sh
+./infra/deploy.sh
+```
+
+- The site is down from the delete until the new deploy finishes, usually 5–10 minutes.
+- The app keeps its address, because the web app's name is freed once the old group is deleted.
+- The sign-in app registration is reused, so people don't need to be invited again.
+- `az resource move` isn't recommended here. Moving drops the vault's role assignment, and in `private` mode the network pieces have their own move restrictions.
+
 ---
 
 ## 8. Troubleshooting
@@ -358,7 +382,7 @@ When this was first set up, East US, East US 2, Central US, North Central US, So
 
 To check a region without creating anything:
 ```sh
-az deployment group validate --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g theshop-events-rg \
+az deployment group validate --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" \
   -f infra/main.bicep -p appName=quota-probe-1 location=<region> skuName=B1 waApiKey=dummy
 ```
 

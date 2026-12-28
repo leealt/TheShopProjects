@@ -7,7 +7,9 @@
 #
 # Settings (environment variables, all optional):
 #   SUBSCRIPTION    Azure subscription name or ID to deploy to (default: az's current one)
-#   RESOURCE_GROUP  resource group to use or create         (default: theshop-events-rg)
+#   RESOURCE_GROUP  resource group to use or create
+#                   (default: the group the app is already in, else rg-<APP_NAME>;
+#                   theshop-events-rg when APP_NAME isn't set either)
 #   LOCATION        Azure region for a new resource group   (default: westus2)
 #   APP_NAME        web app name, <name>.azurewebsites.net  (default: theshop-events-<hash>)
 #   NETWORK         how the app reaches Key Vault (default: private):
@@ -27,7 +29,16 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-RESOURCE_GROUP="${RESOURCE_GROUP:-theshop-events-rg}"
+RESOURCE_GROUP="${RESOURCE_GROUP:-}"
+if [[ -n "${APP_NAME:-}" && ! "$APP_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,58}[A-Za-z0-9])?$ ]]; then
+  echo "APP_NAME '$APP_NAME' isn't valid: 2-60 letters, digits and hyphens, not starting or ending with a hyphen." >&2
+  exit 1
+fi
+# Resource group naming rules: 1-90 letters, digits, _ - . ( ), not ending with "."
+if [[ -n "$RESOURCE_GROUP" ]] && { [[ ! "$RESOURCE_GROUP" =~ ^[A-Za-z0-9_.()-]{1,90}$ ]] || [[ "$RESOURCE_GROUP" == *. ]]; }; then
+  echo "RESOURCE_GROUP '$RESOURCE_GROUP' isn't valid: 1-90 letters, digits, _ - . ( ), not ending with '.'." >&2
+  exit 1
+fi
 LOCATION="${LOCATION:-westus2}"
 NETWORK="${NETWORK:-private}"
 case "$NETWORK" in
@@ -78,11 +89,25 @@ if [[ "${AUTH:-1}" == "1" && "$SUBSCRIPTION_TENANT" != "$CURRENT_TENANT" ]]; the
   exit 1
 fi
 
+# The resource group. Groups can't be renamed, so an app that already exists stays in its
+# group; a new app gets rg-<APP_NAME>. (Without APP_NAME, keep the original group name,
+# which the generated app name below is based on.)
+if [[ -z "$RESOURCE_GROUP" ]]; then
+  if [[ -n "${APP_NAME:-}" ]]; then
+    EXISTING_APP_GROUP="$(az webapp list --subscription "$SUBSCRIPTION_ID" \
+      --query "[?name=='$APP_NAME'].resourceGroup | [0]" -o tsv 2>/dev/null || true)"
+    RESOURCE_GROUP="${EXISTING_APP_GROUP:-rg-$APP_NAME}"
+  else
+    RESOURCE_GROUP="theshop-events-rg"
+  fi
+fi
+
 # A stable default name, unique to this subscription and resource group.
 if [[ -z "${APP_NAME:-}" ]]; then
   APP_NAME="theshop-events-$(printf '%s' "$SUBSCRIPTION_ID/$RESOURCE_GROUP" | shasum | cut -c1-8)"
 fi
 HOST="$APP_NAME.azurewebsites.net"
+[[ $CODE_ONLY -eq 1 ]] && echo "App: $APP_NAME in resource group $RESOURCE_GROUP"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
