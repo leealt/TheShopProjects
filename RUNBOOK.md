@@ -15,7 +15,7 @@ How to run, deploy and look after the Model Events web app. It lists The Shop's 
 | Command-line version | `getWildApricotEvents.py` |
 | Shared code | `wildApricotCommon.py`, `recurrencePatterns.py` |
 | Recurrence patterns | `recurrence_patterns.json` (checked against `recurrence_schema.json`) |
-| Azure template and deploy script | `infra/main.bicep`, `infra/deploy.sh` |
+| Azure template and deploy scripts | `infra/main.bicep`, `infra/deploy.sh`, `infra/predeploy.sh` (sets the deploy settings) |
 | Azure resource group | `theshop-events-rg`, region **West US 2** |
 | Azure web app | `theshop-events-<hash>`, at `https://theshop-events-<hash>.azurewebsites.net` (the deploy script prints the exact address) |
 | API key, locally | `WA_API_KEY` in `.env` (never committed) |
@@ -134,7 +134,40 @@ Browser ──HTTPS + Microsoft sign-in──▶ Web app (App Service, Linux, Py
 - Permission to create app registrations in Microsoft Entra, for sign-in. Without it, use `AUTH=0` together with `ALLOWED_IPS` (below).
 - `WA_API_KEY` in `.env`, or set in your shell.
 
+### Set the deploy settings: `predeploy.sh`
+
+Start each terminal session with:
+
+```sh
+source infra/predeploy.sh
+```
+
+It asks for each setting and exports it in that terminal, so every later `deploy.sh` run, including `--code-only`, uses the same values:
+
+```
+Deploy settings (press Enter to keep the value in brackets):
+APP_NAME (site: <name>.azurewebsites.net) [theshop-events-prod]:
+NETWORK (private, serviceEndpoint or public) [public]:
+TIME_ZONE (IANA time zone) [America/Chicago]:
+```
+
+- **Defaults:** `APP_NAME=theshop-events-prod`, `NETWORK=public`, `TIME_ZONE=America/Chicago`. Press Enter to keep the value shown, or type a new one.
+- **Remembers your choices:** if a variable is already set in the terminal, that value is offered instead, so running it again shows what you chose last time.
+- **Checks answers** and asks again until a value is valid: the name must follow the Azure naming rules, the network must be one of the three modes, and the time zone must be one your computer knows.
+- **Afterwards** it prints the site address and which plan the deploy will pick.
+- **Use `source`** (or `. infra/predeploy.sh`). Run as `./infra/predeploy.sh`, it stops with an error, because a script run normally can't change its terminal's variables.
+- **Other settings:** `SKU`, `RESOURCE_GROUP`, `AUTH` and the rest aren't prompted for. Set them yourself if needed (see Settings below).
+
+> **Match what's deployed.** If the values differ from the existing deployment, `deploy.sh` builds a **second** set of resources rather than changing the first (see "Choosing the app name"). To keep updating an existing app, enter its current name and network mode at the prompts.
+
 ### First deploy, or after changing the infrastructure
+
+```sh
+source infra/predeploy.sh                  # once per terminal session (above)
+./infra/deploy.sh
+```
+
+Or set the values for a single run:
 
 ```sh
 ./infra/deploy.sh                          # private mode, B1
@@ -151,8 +184,11 @@ The script:
 ### Code changes only
 
 ```sh
+source infra/predeploy.sh     # if this terminal doesn't have the settings yet
 ./infra/deploy.sh --code-only
 ```
+
+Without the right `APP_NAME`, the code goes to the wrong app, or the upload fails.
 
 ### Settings
 
@@ -160,7 +196,7 @@ The script:
 |---|---|---|
 | `RESOURCE_GROUP` | `theshop-events-rg` | Resource group |
 | `LOCATION` | `westus2` | Region for a new resource group (see 8.1) |
-| `APP_NAME` | `theshop-events-<hash>` | Site name, `<name>.azurewebsites.net` |
+| `APP_NAME` | `theshop-events-<hash>` | Site name, `<name>.azurewebsites.net` (see "Choosing the app name") |
 | `NETWORK` | `private` | `private`, `serviceEndpoint` or `public` |
 | `SKU` | `F1` with `public`, otherwise `B1` | Plan size: F1, B1, B2, S1, P0v3 |
 | `TIME_ZONE` | `America/Chicago` | Time zone for "today" |
@@ -169,6 +205,37 @@ The script:
 | `WA_API_KEY` | read from `.env` | Wild Apricot API key |
 
 Example: `NETWORK=public TIME_ZONE=America/Chicago ./infra/deploy.sh`
+
+The defaults in this table are `deploy.sh`'s own. `predeploy.sh` offers different starting values (`theshop-events-prod`, `public`), and whatever it exports takes precedence.
+
+### Choosing the app name
+
+Set `APP_NAME` to pick the site's address instead of the generated `theshop-events-<hash>`:
+
+```sh
+APP_NAME=shop-events ./infra/deploy.sh      # https://shop-events.azurewebsites.net
+```
+
+**Rules for the name:**
+- 2 to 60 characters: letters, digits and hyphens, not starting or ending with a hyphen.
+- It must be unique across all of Azure, because it becomes the web address. To check whether one is free (`az rest` fills in `{subscriptionId}` itself; look for `"nameAvailable": true`):
+  ```sh
+  az rest --method post \
+    --url "https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.Web/checknameavailability?api-version=2022-03-01" \
+    --body '{"name":"shop-events","type":"Microsoft.Web/sites"}'
+  ```
+
+**Use the same name on every run, including `--code-only`.** Without `APP_NAME`, the script falls back to the generated name, so a code upload would go to the wrong app, or fail because that app doesn't exist. Set it once per terminal session:
+
+```sh
+export APP_NAME=shop-events
+./infra/deploy.sh
+./infra/deploy.sh --code-only
+```
+
+**Changing the name of an existing deployment creates a second copy; it doesn't rename the first.** Everything is named after `APP_NAME`: the web app, plan, network, firewall rules, sign-in app registration and Key Vault. A new name builds a complete second set, and the old one keeps running and costing money. To switch cleanly, start over (section 7), then run `APP_NAME=<new name> ./infra/deploy.sh`. Afterwards, delete the old app registration under **Entra ID → App registrations**.
+
+You can also keep the generated name and add a friendlier address later with a custom domain.
 
 ### Check it worked
 
