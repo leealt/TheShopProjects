@@ -19,7 +19,7 @@ How to run, deploy and look after the Model Events web app. It lists The Shop's 
 | Azure resource group | `theshop-events-rg`, region **West US 2** |
 | Azure web app | `theshop-events-<hash>`, at `https://theshop-events-<hash>.azurewebsites.net` (the deploy script prints the exact address) |
 | API key, locally | `WA_API_KEY` in `.env` (never committed) |
-| API key, on Azure | Key Vault secret `wa-api-key` |
+| API key, on Azure | Key Vault secret `wa-api-key`, in the vault named by `KEY_VAULT_NAME` |
 
 ---
 
@@ -149,12 +149,18 @@ It asks for each setting and exports it in that terminal, so every later `deploy
 Deploy settings (press Enter to keep the value in brackets):
 SUBSCRIPTION (name or ID) [<your current subscription's ID>]:
 APP_NAME (site: <name>.azurewebsites.net) [theshop-events-prod]:
+KEY_VAULT_NAME (or: generated) [kv-theshop-events-prod]:
 NETWORK (private, serviceEndpoint or public) [public]:
 TIME_ZONE (IANA time zone) [America/Chicago]:
 ```
 
 - **Defaults:**
   - `SUBSCRIPTION`: the Azure CLI's current subscription. You can type a subscription's name or ID; it's checked against your sign-in and exported as the ID. If it isn't found, it lists your subscriptions.
+  - `KEY_VAULT_NAME`:
+    - the vault the resource group already has, so an existing app keeps its vault
+    - otherwise `kv-<APP_NAME>` when that fits in 24 characters, for example `kv-theshop-events-prod`
+
+    The prompt checks the name follows the rules and is free across Azure. If it's one of your own deleted vaults, it tells you the purge command. Type `generated` to let the template make a `kv-<hash>` name.
   - `APP_NAME=theshop-events-prod`, `NETWORK=public`, `TIME_ZONE=America/Chicago`.
 
   Press Enter to keep the value shown, or type a new one.
@@ -207,6 +213,7 @@ Without the right `APP_NAME`, the code goes to the wrong app, or the upload fail
 | `NETWORK` | `private` | `private`, `serviceEndpoint` or `public` |
 | `SKU` | `F1` with `public`, otherwise `B1` | Plan size: F1, B1, B2, S1, P0v3 |
 | `TIME_ZONE` | `America/Chicago` | Time zone for "today" |
+| `KEY_VAULT_NAME` | the resource group's existing vault, else `kv-<APP_NAME>` if it fits, else generated `kv-<hash>` | Key Vault name: 3–24 letters, digits and hyphens, unique across Azure (see "Rename the Key Vault") |
 | `AUTH` | `1` | `1` = require Microsoft sign-in, `0` = none |
 | `ALLOWED_IPS` | empty (any) | Comma-separated IP addresses or ranges allowed to open the site |
 | `WA_API_KEY` | read from `.env` | Wild Apricot API key |
@@ -286,6 +293,22 @@ In `private` mode you can't open the vault from your laptop; that's intended. Ch
 ### Remove someone
 
 Delete the guest under **Entra ID → Users**, or remove them from the app's **Users and groups**.
+
+### Rename the Key Vault
+
+Vault names can't be changed. A new `KEY_VAULT_NAME` makes the deploy create a **new** vault, store the key in it and point the app at it. The old vault stays until you remove it.
+
+1. Deploy with the new name. The deploy prints a note naming the old vault.
+   ```sh
+   source infra/predeploy.sh     # type the new name at the KEY_VAULT_NAME prompt
+   ./infra/deploy.sh             # the full run, not --code-only
+   ```
+2. Open the site and check it loads events. The app restarts by itself when its settings change, and then reads from the new vault.
+3. Delete the old vault, then purge it so its name is freed now instead of in 7 days:
+   ```sh
+   az keyvault delete --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n <old vault name>
+   az keyvault purge  --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n <old vault name>
+   ```
 
 ### The sign-in secret expires yearly
 

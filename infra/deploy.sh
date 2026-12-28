@@ -17,6 +17,9 @@
 #   SKU             App Service plan size: F1, B1, B2, S1, P0v3
 #                   (default: F1 with NETWORK=public, else B1; F1 works only with public)
 #   TIME_ZONE       IANA time zone for "today"              (default: America/Chicago)
+#   KEY_VAULT_NAME  Key Vault name, unique across Azure, 3-24 characters
+#                   (default: the vault already in the resource group, else kv-<APP_NAME>
+#                   when that fits, else a generated kv-<hash>)
 #   AUTH            1 = require Microsoft Entra sign-in, 0 = no sign-in  (default: 1)
 #   ALLOWED_IPS     comma-separated IPs/CIDRs allowed in; empty = any    (default: empty)
 #   WA_API_KEY      Wild Apricot API key, stored in Key Vault (default: read from .env)
@@ -37,6 +40,18 @@ if [[ "$SKU" == "F1" && "$NETWORK" != "public" ]]; then
   exit 1
 fi
 TIME_ZONE="${TIME_ZONE:-America/Chicago}"
+KEY_VAULT_NAME="${KEY_VAULT_NAME:-}"
+
+# Key Vault naming rules: 3-24 letters, digits and hyphens; starts with a letter; ends with
+# a letter or digit; no "--".
+valid_vault_name() {
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]$ && "$1" != *--* ]]
+}
+if [[ -n "$KEY_VAULT_NAME" ]] && ! valid_vault_name "$KEY_VAULT_NAME"; then
+  echo "KEY_VAULT_NAME '$KEY_VAULT_NAME' isn't a valid vault name: 3-24 letters, digits and" >&2
+  echo "hyphens, starting with a letter, ending with a letter or digit, no '--'." >&2
+  exit 1
+fi
 AUTH="${AUTH:-1}"
 ALLOWED_IPS="${ALLOWED_IPS:-}"
 CODE_ONLY=0
@@ -89,6 +104,40 @@ if [[ $CODE_ONLY -eq 0 ]]; then
   fi
   az group create --subscription "$SUBSCRIPTION_ID" --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
 
+  # The Key Vault's name. An existing vault is kept unless KEY_VAULT_NAME names another one,
+  # because a new name creates a new vault rather than renaming the old.
+  EXISTING_VAULT="$(az keyvault list --subscription "$SUBSCRIPTION_ID" --resource-group "$RESOURCE_GROUP" \
+    --query '[0].name' -o tsv 2>/dev/null || true)"
+  if [[ -z "$KEY_VAULT_NAME" ]]; then
+    if [[ -n "$EXISTING_VAULT" ]]; then
+      KEY_VAULT_NAME="$EXISTING_VAULT"
+    elif valid_vault_name "kv-$APP_NAME"; then
+      KEY_VAULT_NAME="kv-$APP_NAME"
+    fi  # else leave it blank: the template generates kv-<hash>
+  fi
+  if [[ -n "$KEY_VAULT_NAME" && "$KEY_VAULT_NAME" != "$EXISTING_VAULT" ]]; then
+    # A new vault: the name must be free across Azure (a deleted vault holds it for 7 days).
+    NAME_CHECK="$(az rest --method post \
+      --url "https://management.azure.com/subscriptions/$SUBSCRIPTION_ID/providers/Microsoft.KeyVault/checkNameAvailability?api-version=2023-07-01" \
+      --body "{\"name\":\"$KEY_VAULT_NAME\",\"type\":\"Microsoft.KeyVault/vaults\"}" \
+      --query "[nameAvailable, message]" -o tsv 2>/dev/null || true)"
+    if [[ "$(head -n 1 <<<"$NAME_CHECK")" != "true" ]]; then
+      echo "Key Vault name '$KEY_VAULT_NAME' can't be used: $(sed -n 2p <<<"$NAME_CHECK")" >&2
+      if az keyvault show-deleted --subscription "$SUBSCRIPTION_ID" --name "$KEY_VAULT_NAME" >/dev/null 2>&1; then
+        echo "It's one of your deleted vaults. Free it with:" >&2
+        echo "  az keyvault purge --subscription $SUBSCRIPTION_ID -n $KEY_VAULT_NAME" >&2
+      else
+        echo "Pick another with KEY_VAULT_NAME=<name>." >&2
+      fi
+      exit 1
+    fi
+    if [[ -n "$EXISTING_VAULT" ]]; then
+      echo "Note: creating Key Vault $KEY_VAULT_NAME; the existing vault $EXISTING_VAULT is left as it is." >&2
+      echo "Once the app works, delete and purge it (RUNBOOK.md: \"Rename the Key Vault\")." >&2
+    fi
+  fi
+  echo "Key Vault: ${KEY_VAULT_NAME:-generated name}"
+
   AUTH_CLIENT_ID=""
   AUTH_CLIENT_SECRET=""
   if [[ "$AUTH" == "1" ]]; then
@@ -116,6 +165,7 @@ if [[ $CODE_ONLY -eq 0 ]]; then
   ( umask 077
     WA_API_KEY="$WA_API_KEY" AUTH_CLIENT_SECRET="$AUTH_CLIENT_SECRET" \
     APP_NAME="$APP_NAME" SKU="$SKU" NETWORK="$NETWORK" TIME_ZONE="$TIME_ZONE" \
+    KEY_VAULT_NAME="$KEY_VAULT_NAME" \
     AUTH_CLIENT_ID="$AUTH_CLIENT_ID" ALLOWED_IPS="$ALLOWED_IPS" \
     python3 - "$PARAMS" <<'PY'
 import json, os, sys
@@ -126,6 +176,7 @@ values = {
     "skuName": e["SKU"],
     "networkMode": e["NETWORK"],
     "timeZone": e["TIME_ZONE"],
+    "keyVaultName": e["KEY_VAULT_NAME"],
     "waApiKey": e["WA_API_KEY"],
     "authClientId": e["AUTH_CLIENT_ID"],
     "authClientSecret": e["AUTH_CLIENT_SECRET"],
