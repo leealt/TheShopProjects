@@ -6,6 +6,7 @@
 #   ./infra/deploy.sh --code-only  # just upload the code again
 #
 # Settings (environment variables, all optional):
+#   SUBSCRIPTION    Azure subscription name or ID to deploy to (default: az's current one)
 #   RESOURCE_GROUP  resource group to use or create         (default: theshop-events-rg)
 #   LOCATION        Azure region for a new resource group   (default: westus2)
 #   APP_NAME        web app name, <name>.azurewebsites.net  (default: theshop-events-<hash>)
@@ -43,9 +44,24 @@ CODE_ONLY=0
 
 command -v az >/dev/null || { echo "Install the Azure CLI first: brew install azure-cli" >&2; exit 1; }
 command -v zip >/dev/null || { echo "The zip command is needed." >&2; exit 1; }
-SUBSCRIPTION_ID="$(az account show --query id -o tsv 2>/dev/null)" \
+CURRENT_TENANT="$(az account show --query tenantId -o tsv 2>/dev/null)" \
   || { echo "Sign in first: az login" >&2; exit 1; }
-echo "Subscription: $(az account show --query name -o tsv)"
+# The subscription: SUBSCRIPTION (a name or an ID), else the Azure CLI's current one.
+if [[ -n "${SUBSCRIPTION:-}" ]]; then
+  SUB_INFO="$(az account show --subscription "$SUBSCRIPTION" --query "[id, tenantId, name]" -o tsv 2>/dev/null)" \
+    || { echo "Subscription '$SUBSCRIPTION' not found. List yours with: az account list -o table" >&2; exit 1; }
+else
+  SUB_INFO="$(az account show --query "[id, tenantId, name]" -o tsv)"
+fi
+{ read -r SUBSCRIPTION_ID; read -r SUBSCRIPTION_TENANT; read -r SUBSCRIPTION_NAME; } <<<"$SUB_INFO"
+echo "Subscription: $SUBSCRIPTION_NAME ($SUBSCRIPTION_ID)"
+# Sign-in app registrations are made in the Azure CLI's current directory, which must be
+# the one the subscription belongs to.
+if [[ "${AUTH:-1}" == "1" && "$SUBSCRIPTION_TENANT" != "$CURRENT_TENANT" ]]; then
+  echo "Subscription '$SUBSCRIPTION_NAME' is in another Microsoft Entra directory than the" >&2
+  echo "one you're using now. Switch first: az account set --subscription $SUBSCRIPTION_ID" >&2
+  exit 1
+fi
 
 # A stable default name, unique to this subscription and resource group.
 if [[ -z "${APP_NAME:-}" ]]; then
@@ -65,13 +81,13 @@ if [[ $CODE_ONLY -eq 0 ]]; then
   [[ -n "${WA_API_KEY:-}" ]] || { echo "Set WA_API_KEY or put it in .env." >&2; exit 1; }
 
   echo "Resource group: $RESOURCE_GROUP ($LOCATION)"
-  EXISTING_LOCATION="$(az group show --name "$RESOURCE_GROUP" --query location -o tsv 2>/dev/null || true)"
+  EXISTING_LOCATION="$(az group show --subscription "$SUBSCRIPTION_ID" --name "$RESOURCE_GROUP" --query location -o tsv 2>/dev/null || true)"
   if [[ -n "$EXISTING_LOCATION" && "$EXISTING_LOCATION" != "$LOCATION" ]]; then
     echo "Resource group $RESOURCE_GROUP already exists in $EXISTING_LOCATION, not $LOCATION." >&2
-    echo "Delete it (az group delete -n $RESOURCE_GROUP) or run with LOCATION=$EXISTING_LOCATION." >&2
+    echo "Delete it (az group delete --subscription $SUBSCRIPTION_ID -n $RESOURCE_GROUP) or run with LOCATION=$EXISTING_LOCATION." >&2
     exit 1
   fi
-  az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
+  az group create --subscription "$SUBSCRIPTION_ID" --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
 
   AUTH_CLIENT_ID=""
   AUTH_CLIENT_SECRET=""
@@ -126,6 +142,7 @@ PY
 
   echo "Deploying infrastructure for $APP_NAME ($SKU, Key Vault network: $NETWORK)"
   az deployment group create \
+    --subscription "$SUBSCRIPTION_ID" \
     --resource-group "$RESOURCE_GROUP" \
     --name "model-events" \
     --template-file infra/main.bicep \
@@ -142,6 +159,7 @@ zip -q "$WORK/app.zip" \
 
 echo "Uploading code (the server installs requirements.txt; this takes a few minutes)"
 az webapp deploy \
+  --subscription "$SUBSCRIPTION_ID" \
   --resource-group "$RESOURCE_GROUP" \
   --name "$APP_NAME" \
   --src-path "$WORK/app.zip" \

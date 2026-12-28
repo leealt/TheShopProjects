@@ -133,6 +133,7 @@ Browser ──HTTPS + Microsoft sign-in──▶ Web app (App Service, Linux, Py
 - **Owner** (or User Access Administrator) on the subscription. The template creates a role assignment.
 - Permission to create app registrations in Microsoft Entra, for sign-in. Without it, use `AUTH=0` together with `ALLOWED_IPS` (below).
 - `WA_API_KEY` in `.env`, or set in your shell.
+- If you have several subscriptions, set `SUBSCRIPTION` (the predeploy script asks for it). With sign-in on (`AUTH=1`), it must belong to the Microsoft Entra directory you're signed in to, because the sign-in app registration is created there. If it doesn't, the script says so and tells you to run `az account set --subscription <id>`.
 
 ### Set the deploy settings: `predeploy.sh`
 
@@ -146,12 +147,17 @@ It asks for each setting and exports it in that terminal, so every later `deploy
 
 ```
 Deploy settings (press Enter to keep the value in brackets):
+SUBSCRIPTION (name or ID) [<your current subscription's ID>]:
 APP_NAME (site: <name>.azurewebsites.net) [theshop-events-prod]:
 NETWORK (private, serviceEndpoint or public) [public]:
 TIME_ZONE (IANA time zone) [America/Chicago]:
 ```
 
-- **Defaults:** `APP_NAME=theshop-events-prod`, `NETWORK=public`, `TIME_ZONE=America/Chicago`. Press Enter to keep the value shown, or type a new one.
+- **Defaults:**
+  - `SUBSCRIPTION`: the Azure CLI's current subscription. You can type a subscription's name or ID; it's checked against your sign-in and exported as the ID. If it isn't found, it lists your subscriptions.
+  - `APP_NAME=theshop-events-prod`, `NETWORK=public`, `TIME_ZONE=America/Chicago`.
+
+  Press Enter to keep the value shown, or type a new one.
 - **Remembers your choices:** if a variable is already set in the terminal, that value is offered instead, so running it again shows what you chose last time.
 - **Checks answers** and asks again until a value is valid: the name must follow the Azure naming rules, the network must be one of the three modes, and the time zone must be one your computer knows.
 - **Afterwards** it prints the site address and which plan the deploy will pick.
@@ -194,6 +200,7 @@ Without the right `APP_NAME`, the code goes to the wrong app, or the upload fail
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `SUBSCRIPTION` | the Azure CLI's current one (`az account show`) | Subscription to deploy to, by name or ID |
 | `RESOURCE_GROUP` | `theshop-events-rg` | Resource group |
 | `LOCATION` | `westus2` | Region for a new resource group (see 8.1) |
 | `APP_NAME` | `theshop-events-<hash>` | Site name, `<name>.azurewebsites.net` (see "Choosing the app name") |
@@ -218,10 +225,10 @@ APP_NAME=shop-events ./infra/deploy.sh      # https://shop-events.azurewebsites.
 
 **Rules for the name:**
 - 2 to 60 characters: letters, digits and hyphens, not starting or ending with a hyphen.
-- It must be unique across all of Azure, because it becomes the web address. To check whether one is free (`az rest` fills in `{subscriptionId}` itself; look for `"nameAvailable": true`):
+- It must be unique across all of Azure, because it becomes the web address. To check whether one is free (look for `"nameAvailable": true`):
   ```sh
   az rest --method post \
-    --url "https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.Web/checknameavailability?api-version=2022-03-01" \
+    --url "https://management.azure.com/subscriptions/${SUBSCRIPTION:?run: source infra/predeploy.sh}/providers/Microsoft.Web/checknameavailability?api-version=2022-03-01" \
     --body '{"name":"shop-events","type":"Microsoft.Web/sites"}'
   ```
 
@@ -246,11 +253,16 @@ You can also keep the generated name and add a friendlier address later with a c
 
 ## 6. Routine tasks
 
+> **Before running the commands in sections 6–8,** run `source infra/predeploy.sh` in the same terminal. The commands use the `$SUBSCRIPTION` and `$APP_NAME` it sets, written as `"${SUBSCRIPTION:?run: source infra/predeploy.sh}"`. That form makes the shell **refuse to run the command** when the variable isn't set. (A plain `--subscription ""` would quietly fall back to the Azure CLI's current subscription, which might be the wrong one.) If you use a resource group other than `theshop-events-rg`, change `-g` too.
+
 ### Change the Wild Apricot API key
 
 1. Put the new key in `.env`.
 2. Run `./infra/deploy.sh`, the full run, which writes the new key to Key Vault.
-3. Restart the app so it reads the new key: `az webapp restart -g theshop-events-rg -n <app name>`.
+3. Restart the app so it reads the new key:
+   ```sh
+   az webapp restart --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g theshop-events-rg -n "${APP_NAME:?run: source infra/predeploy.sh}"
+   ```
 
 In `private` mode you can't open the vault from your laptop; that's intended. Change the key through the deploy script.
 
@@ -282,8 +294,10 @@ The client secret lasts 1 year. Run `./infra/deploy.sh` (the full run) before th
 ### View the app's logs
 
 ```sh
-az webapp log tail -g theshop-events-rg -n <app name>
-az webapp log deployment list -g theshop-events-rg -n <app name>   # status 4 = upload succeeded
+az webapp log tail --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g theshop-events-rg -n "${APP_NAME:?run: source infra/predeploy.sh}"
+
+# status 4 = upload succeeded
+az webapp log deployment list --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g theshop-events-rg -n "${APP_NAME:?run: source infra/predeploy.sh}"
 ```
 
 ---
@@ -293,13 +307,21 @@ az webapp log deployment list -g theshop-events-rg -n <app name>   # status 4 = 
 The template only adds or updates resources; it doesn't remove ones a mode no longer uses. Switching modes on an existing deployment can fail; for example, a private endpoint still sits in the subnet that `serviceEndpoint` mode wants to remove. Start over instead:
 
 ```sh
-az group delete -n theshop-events-rg --yes
-az keyvault list-deleted -o table          # find the vault's name (kv-...)
-az keyvault purge -n <vault name>          # a deleted vault keeps its name for 7 days
-NETWORK=<mode> ./infra/deploy.sh
+az group delete --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n theshop-events-rg --yes
+
+# find the vault's name (kv-...)
+az keyvault list-deleted --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -o table
+
+# a deleted vault keeps its name for 7 days
+az keyvault purge --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n <vault name>
+
+source infra/predeploy.sh                  # pick the new NETWORK (and APP_NAME, if changing it)
+./infra/deploy.sh
 ```
 
-To remove everything for good, run the first three commands. Optionally also delete the app registration `<app name>` under **Entra ID → App registrations**.
+To remove everything for good, run the first three commands. Optionally also delete the app registration named after the app (`$APP_NAME`) under **Entra ID → App registrations**.
+
+Check the subscription first: `az account show --subscription "$SUBSCRIPTION" --query name -o tsv` prints the name of the one you're about to delete from.
 
 ---
 
@@ -313,8 +335,8 @@ When this was first set up, East US, East US 2, Central US, North Central US, So
 
 To check a region without creating anything:
 ```sh
-az deployment group validate -g theshop-events-rg -f infra/main.bicep \
-  -p appName=quota-probe-1 location=<region> skuName=B1 waApiKey=dummy
+az deployment group validate --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -g theshop-events-rg \
+  -f infra/main.bicep -p appName=quota-probe-1 location=<region> skuName=B1 waApiKey=dummy
 ```
 
 To get quota elsewhere: in the Azure portal, open **Quotas**, set the provider to **App Service**, and create a **New Quota Request**.
@@ -327,7 +349,7 @@ A resource group can't change region. Delete it (it must be empty, or you lose w
 
 The deployment service was restarting, usually right after the infrastructure deploy changed the plan or joined the network. The infrastructure is fine.
 
-Wait a minute, then run `./infra/deploy.sh --code-only`. Confirm with `az webapp log deployment list …`: the newest entry should have status 4.
+Wait a minute, then run `./infra/deploy.sh --code-only`. Confirm with the `az webapp log deployment list …` command in section 6: the newest entry should have status 4.
 
 ### 8.4 The page says "Could not load events: WA_API_KEY is not set in .env"
 
@@ -343,7 +365,10 @@ That message comes from **old code**, from before Key Vault was added; the curre
 
 ### 8.6 Deploy fails creating the Key Vault: "already exists in deleted state"
 
-A vault with that name was deleted less than 7 days ago. Run `az keyvault purge -n <vault name>` and deploy again.
+A vault with that name was deleted less than 7 days ago. Purge it, then deploy again:
+```sh
+az keyvault purge --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n <vault name>
+```
 
 ### 8.7 "F1 has no VNet integration, so it cannot use NETWORK=…"
 
