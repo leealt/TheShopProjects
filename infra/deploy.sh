@@ -9,7 +9,12 @@
 #   RESOURCE_GROUP  resource group to use or create         (default: theshop-events-rg)
 #   LOCATION        Azure region for a new resource group   (default: westus2)
 #   APP_NAME        web app name, <name>.azurewebsites.net  (default: theshop-events-<hash>)
-#   SKU             App Service plan size: B1, B2, S1, P0v3  (default: B1; F1 cannot reach the private Key Vault)
+#   NETWORK         how the app reaches Key Vault (default: private):
+#                     private          private endpoint in the VNet; vault has no public access
+#                     serviceEndpoint  vault firewall allows only the app's subnet
+#                     public           no VNet; only the app's identity can read the secret
+#   SKU             App Service plan size: F1, B1, B2, S1, P0v3
+#                   (default: F1 with NETWORK=public, else B1; F1 works only with public)
 #   TIME_ZONE       IANA time zone for "today"              (default: America/Chicago)
 #   AUTH            1 = require Microsoft Entra sign-in, 0 = no sign-in  (default: 1)
 #   ALLOWED_IPS     comma-separated IPs/CIDRs allowed in; empty = any    (default: empty)
@@ -20,7 +25,16 @@ cd "$(dirname "$0")/.."
 
 RESOURCE_GROUP="${RESOURCE_GROUP:-theshop-events-rg}"
 LOCATION="${LOCATION:-westus2}"
-SKU="${SKU:-B1}"
+NETWORK="${NETWORK:-private}"
+case "$NETWORK" in
+  private|serviceEndpoint|public) ;;
+  *) echo "NETWORK must be private, serviceEndpoint or public (got '$NETWORK')." >&2; exit 1 ;;
+esac
+if [[ "$NETWORK" == "public" ]]; then SKU="${SKU:-F1}"; else SKU="${SKU:-B1}"; fi
+if [[ "$SKU" == "F1" && "$NETWORK" != "public" ]]; then
+  echo "F1 has no VNet integration, so it cannot use NETWORK=$NETWORK. Use NETWORK=public or SKU=B1." >&2
+  exit 1
+fi
 TIME_ZONE="${TIME_ZONE:-America/Chicago}"
 AUTH="${AUTH:-1}"
 ALLOWED_IPS="${ALLOWED_IPS:-}"
@@ -85,7 +99,7 @@ if [[ $CODE_ONLY -eq 0 ]]; then
   PARAMS="$WORK/params.json"
   ( umask 077
     WA_API_KEY="$WA_API_KEY" AUTH_CLIENT_SECRET="$AUTH_CLIENT_SECRET" \
-    APP_NAME="$APP_NAME" SKU="$SKU" TIME_ZONE="$TIME_ZONE" \
+    APP_NAME="$APP_NAME" SKU="$SKU" NETWORK="$NETWORK" TIME_ZONE="$TIME_ZONE" \
     AUTH_CLIENT_ID="$AUTH_CLIENT_ID" ALLOWED_IPS="$ALLOWED_IPS" \
     python3 - "$PARAMS" <<'PY'
 import json, os, sys
@@ -94,6 +108,7 @@ ips = [ip.strip() for ip in e["ALLOWED_IPS"].split(",") if ip.strip()]
 values = {
     "appName": e["APP_NAME"],
     "skuName": e["SKU"],
+    "networkMode": e["NETWORK"],
     "timeZone": e["TIME_ZONE"],
     "waApiKey": e["WA_API_KEY"],
     "authClientId": e["AUTH_CLIENT_ID"],
@@ -109,7 +124,7 @@ with open(sys.argv[1], "w") as f:
 PY
   )
 
-  echo "Deploying infrastructure for $APP_NAME"
+  echo "Deploying infrastructure for $APP_NAME ($SKU, Key Vault network: $NETWORK)"
   az deployment group create \
     --resource-group "$RESOURCE_GROUP" \
     --name "model-events" \
