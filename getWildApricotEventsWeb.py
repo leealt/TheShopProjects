@@ -210,7 +210,6 @@ PAGE = r"""<!doctype html>
   input.count { width: 4.6em; font-variant-numeric: tabular-nums; }
   input:disabled { opacity: 0.4; cursor: not-allowed; }
   td.dates { min-width: 18em; }
-  .out { font-variant-numeric: tabular-nums; font-size: 0.88rem; }
   input.manual { width: 100%; min-width: 18em; font-variant-numeric: tabular-nums; }
   input.manual.bad { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
   .msg { color: var(--danger); font-size: 0.8rem; margin-top: 5px; }
@@ -281,8 +280,7 @@ PAGE = r"""<!doctype html>
       </td>
       <td><input class="count" type="number"{% if chosen in ("", "INVALID", "manual") %} disabled{% endif %} min="1" max="{{ max_occurrences }}" value="{{ pattern_info[''].default }}" aria-label="Number of dates to list for {{ display_name(e.Name) }}"></td>
       <td class="dates">
-        <span class="out">{% if chosen not in ("", "INVALID", "manual") %}{{ pattern_info[chosen].dates[:pattern_info[chosen].default]|join(", ") }}{% endif %}</span>
-        <input class="manual" type="text" size="36" placeholder="MM-DD-YYYY, MM-DD-YYYY"{% if chosen != "manual" %} hidden{% endif %} aria-label="Dates for {{ display_name(e.Name) }}, separated by commas">
+        <input class="manual" type="text" size="36" placeholder="MM-DD-YYYY, MM-DD-YYYY"{% if chosen == "" %} hidden{% endif %} aria-label="Dates for {{ display_name(e.Name) }}, separated by commas">
         <div class="msg" role="alert"></div>
       </td>
     </tr>
@@ -344,27 +342,33 @@ PAGE = r"""<!doctype html>
     return result;
   }
 
+  // Every choice but "None" has an editable date box. A pattern fills it with its next
+  // dates (replacing any edits) when the pattern or "Dates to list" changes; Manual and
+  // INVALID have no pattern dates, so they keep whatever is in the box.
   function showRow(row) {
     var pattern = row.querySelector("select.pattern").value;
     var info = PATTERNS[pattern];
-    var manual = pattern === "manual";
+    var box = row.querySelector("input.manual");
     var n = clampCount(row.querySelector("input.count").value, info.default);
-    // "None", INVALID and Manual have no pattern dates to count.
-    row.querySelector("input.count").disabled = manual || !info.dates.length;
-    row.querySelector("input.manual").hidden = !manual;
-    row.querySelector(".out").textContent = manual ? "" : info.dates.slice(0, n).join(", ");
-    if (manual) { checkManual(row); } else { row.querySelector(".msg").textContent = ""; }
+    row.querySelector("input.count").disabled = !info.dates.length;
+    box.hidden = pattern === "";
+    if (info.dates.length) { box.value = info.dates.slice(0, n).join(", "); }
+    if (box.hidden) {
+      row.querySelector(".msg").textContent = "";
+      box.classList.remove("bad");
+    } else {
+      checkManual(row);
+    }
   }
 
-  // A row is checked when it has dates: a real pattern, or valid hand-typed dates.
+  // A row is checked when its date box holds valid dates.
   function autoCheck(row) {
-    var pattern = row.querySelector("select.pattern").value;
     var include = row.querySelector("input.include");
-    if (pattern === "manual") {
+    if (row.querySelector("select.pattern").value === "") {
+      include.checked = false;
+    } else {
       var result = checkManual(row);
       include.checked = !result.error && result.dates.length > 0;
-    } else {
-      include.checked = pattern !== "" && pattern !== "INVALID";
     }
   }
 
@@ -427,18 +431,14 @@ PAGE = r"""<!doctype html>
     var selection = [], problems = [], firstBad = null;
     document.querySelectorAll("#events tbody tr").forEach(function (row) {
       if (!row.querySelector("input.include").checked) { return; }
-      var dates;
-      if (row.querySelector("select.pattern").value === "manual") {
-        var result = checkManual(row);
-        if (result.error) {
-          problems.push(row.cells[1].textContent.trim() + ": " + result.error);
-          firstBad = firstBad || row.querySelector("input.manual");
-          return;
-        }
-        dates = result.dates;
-      } else {
-        dates = row.querySelector(".out").textContent.split(", ").filter(Boolean);
+      if (row.querySelector("select.pattern").value === "") { return; }  // "None" has no dates
+      var result = checkManual(row);
+      if (result.error) {
+        problems.push(row.cells[1].textContent.trim() + ": " + result.error);
+        firstBad = firstBad || row.querySelector("input.manual");
+        return;
       }
+      var dates = result.dates;
       if (dates.length) { selection.push({ id: parseInt(row.dataset.id, 10), dates: dates }); }
     });
     if (problems.length) {

@@ -35,8 +35,8 @@ How to run, deploy and look after the Model Events web app. It lists The Shop's 
    | `recurrence:<name>` that matches nothing | **INVALID** (red) | No |
    | `recurrence:manual`, or no recurrence tag | Manual | No, until valid dates are typed |
 
-4. **Manual:** type dates as `MM-DD-YYYY` (or `MM/DD/YYYY`, with single digits allowed), separated by commas, for example `1-15-2027, 2/19/2027`. Mistakes show in red under the box; an extra comma, an impossible date and a repeated date are all caught.
-5. **Dates to list** sets how many dates a pattern row produces.
+4. **Recurring Dates** is an editable box for every choice except **None**. A pattern fills it with its next dates, and you can then add, remove or change dates. For **Manual** and **INVALID** it starts empty. Type dates as `MM-DD-YYYY` (or `MM/DD/YYYY`, with single digits allowed), separated by commas, for example `1-15-2027, 2/19/2027`. Mistakes show in red under the box; an extra comma, an impossible date and a repeated date are all caught.
+5. **Dates to list** sets how many dates a pattern fills in. Changing it, or picking another pattern, refills the box and replaces any edits. Switching to Manual keeps whatever is in the box.
 6. The **Start date** box sets the first day patterns count from. The default is today.
 7. Check the rows you want, then use one of these buttons. Both use only the checked rows:
    - **Create Events** opens the JSON bodies in a new tab, with a Copy button.
