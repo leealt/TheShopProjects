@@ -15,8 +15,8 @@
 //                      service endpoint on that subnet. No private endpoint or private
 //                      DNS (cheaper). Needs B1 or larger.
 //
-//   public             No virtual network. The vault accepts any network; only the app's
-//                      identity can read the secret. Works on the free F1 tier.
+// Both modes use VNet integration, which the free F1 tier doesn't have, so the plan is
+// B1 or larger.
 //
 // Deploy with infra/deploy.sh, which creates the resource group, runs this template,
 // and uploads the code. To run the template by hand:
@@ -31,17 +31,15 @@ param appName string
 @description('Azure region for every resource. Defaults to the resource group\'s region.')
 param location string = resourceGroup().location
 
-@description('How the web app reaches Key Vault: private (private endpoint), serviceEndpoint (subnet firewall rule) or public (identity only). See the top of this file.')
+@description('How the web app reaches Key Vault: private (private endpoint), or serviceEndpoint (subnet firewall rule). See the top of this file.')
 @allowed([
   'private'
   'serviceEndpoint'
-  'public'
 ])
 param networkMode string = 'private'
 
-@description('App Service plan size. F1 (free) has no VNet integration, so it works only with networkMode public.')
+@description('App Service plan size. B1 or larger, since the app needs VNet integration.')
 @allowed([
-  'F1'
   'B1'
   'B2'
   'S1'
@@ -87,7 +85,6 @@ param authClientSecret string = ''
 @description('Optional public IP addresses or CIDR ranges allowed to reach the site, e.g. [\'203.0.113.7/32\']. Empty allows any address.')
 param allowedIpRanges array = []
 
-var useVnet = networkMode != 'public'
 var usePrivateEndpoint = networkMode == 'private'
 var vnetName = '${appName}-vnet'
 var appSubnetName = 'snet-app'
@@ -151,7 +148,7 @@ var ipRules = [
 
 // ---------- Network
 
-resource nsgApp 'Microsoft.Network/networkSecurityGroups@2023-11-01' = if (useVnet) {
+resource nsgApp 'Microsoft.Network/networkSecurityGroups@2023-11-01' = {
   name: '${appName}-snet-app-nsg'
   location: location
 }
@@ -229,7 +226,7 @@ var privateEndpointSubnet = {
   }
 }
 
-resource vnet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (useVnet) {
+resource vnet 'Microsoft.Network/virtualNetworks@2023-11-01' = {
   name: vnetName
   location: location
   properties: {
@@ -258,8 +255,7 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     softDeleteRetentionInDays: 7
     publicNetworkAccess: usePrivateEndpoint ? 'Disabled' : 'Enabled'
     networkAcls: {
-      // public: any network (the secret is still readable only by the app's identity).
-      defaultAction: networkMode == 'public' ? 'Allow' : 'Deny'
+      defaultAction: 'Deny'
       bypass: 'None'
       virtualNetworkRules: networkMode == 'serviceEndpoint'
         ? [
@@ -371,14 +367,14 @@ resource site 'Microsoft.Web/sites@2023-12-01' = {
     serverFarmId: plan.id
     httpsOnly: true
     clientAffinityEnabled: false
-    virtualNetworkSubnetId: useVnet ? appSubnetId : null
+    virtualNetworkSubnetId: appSubnetId
     // Only private (10.x) traffic and service-endpoint traffic (the Key Vault) go through
     // the VNet; calls to Wild Apricot go straight out to the internet.
     vnetRouteAllEnabled: false
     siteConfig: {
       linuxFxVersion: 'PYTHON|${pythonVersion}'
       appCommandLine: 'gunicorn --bind=0.0.0.0:8000 --timeout 120 getWildApricotEventsWeb:app'
-      alwaysOn: skuName != 'F1' // not available on the free tier
+      alwaysOn: true
       ftpsState: 'Disabled'
       minTlsVersion: '1.2'
       http20Enabled: true

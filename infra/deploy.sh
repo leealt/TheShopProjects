@@ -15,9 +15,8 @@
 #   NETWORK         how the app reaches Key Vault (default: private):
 #                     private          private endpoint in the VNet; vault has no public access
 #                     serviceEndpoint  vault firewall allows only the app's subnet
-#                     public           no VNet; only the app's identity can read the secret
-#   SKU             App Service plan size: F1, B1, B2, S1, P0v3
-#                   (default: F1 with NETWORK=public, else B1; F1 works only with public)
+#   SKU             App Service plan size: B1, B2, S1, P0v3 (default: B1; the free
+#                   F1 has no VNet integration)
 #   TIME_ZONE       IANA time zone for "today"              (default: America/Chicago)
 #   KEY_VAULT_NAME  Key Vault name, unique across Azure, 3-24 characters
 #                   (default: the vault already in the resource group, else kv-<APP_NAME>
@@ -42,14 +41,16 @@ fi
 LOCATION="${LOCATION:-westus2}"
 NETWORK="${NETWORK:-private}"
 case "$NETWORK" in
-  private|serviceEndpoint|public) ;;
-  *) echo "NETWORK must be private, serviceEndpoint or public (got '$NETWORK')." >&2; exit 1 ;;
+  private|serviceEndpoint) ;;
+  public) echo "NETWORK=public is no longer offered. Use private or serviceEndpoint." >&2; exit 1 ;;
+  *) echo "NETWORK must be private or serviceEndpoint (got '$NETWORK')." >&2; exit 1 ;;
 esac
-if [[ "$NETWORK" == "public" ]]; then SKU="${SKU:-F1}"; else SKU="${SKU:-B1}"; fi
-if [[ "$SKU" == "F1" && "$NETWORK" != "public" ]]; then
-  echo "F1 has no VNet integration, so it cannot use NETWORK=$NETWORK. Use NETWORK=public or SKU=B1." >&2
-  exit 1
-fi
+SKU="${SKU:-B1}"
+case "$SKU" in
+  B1|B2|S1|P0v3) ;;
+  F1) echo "F1 has no VNet integration, which the app needs to reach Key Vault. Use SKU=B1 or larger." >&2; exit 1 ;;
+  *) echo "SKU must be B1, B2, S1 or P0v3 (got '$SKU')." >&2; exit 1 ;;
+esac
 TIME_ZONE="${TIME_ZONE:-America/Chicago}"
 KEY_VAULT_NAME="${KEY_VAULT_NAME:-}"
 

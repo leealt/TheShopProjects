@@ -121,13 +121,13 @@ Browser ──HTTPS + Microsoft sign-in──▶ Web app (App Service, Linux, Py
 |---|---|---|---|
 | `private` (default) | Private endpoint in a virtual network; the vault has **no public access** | B1 or larger | ~$21 (B1 $13, private endpoint $7.30, private DNS $0.50) |
 | `serviceEndpoint` | The vault's firewall allows only the app's subnet | B1 or larger | ~$13 |
-| `public` | No virtual network; only the app's identity can read the secret | F1 (free) | ~$0 |
 
 - The **virtual network** is `10.20.0.0/16`:
   - `snet-app` (`10.20.1.0/26`) is the subnet the web app connects through.
   - `snet-private-endpoints` (`10.20.2.0/27`) exists in `private` mode only. Its firewall rules only let `snet-app` in, on port 443.
 - **Routing:** only private (10.x) traffic and Key Vault service-endpoint traffic go through the virtual network. Calls to Wild Apricot go straight to the internet, so the network needs no NAT gateway.
-- **F1 can't join a virtual network,** so it works only with `NETWORK=public`. The script refuses other combinations.
+- **Both modes need B1 or larger,** because the free F1 plan can't join a virtual network. The script refuses `SKU=F1`.
+- **`public` mode was removed.** It let the vault accept any network, protected only by the app's identity. An app deployed that way earlier needs redeploying in one of these modes (section 7).
 
 ---
 
@@ -157,7 +157,7 @@ SUBSCRIPTION (name or ID) [<your current subscription's ID>]:
 APP_NAME (site: <name>.azurewebsites.net) [theshop-events-prod]:
 RESOURCE_GROUP (existing or new) [rg-theshop-events-prod]:
 KEY_VAULT_NAME (or: generated) [kv-theshop-events-prod]:
-NETWORK (private, serviceEndpoint or public) [public]:
+NETWORK (private or serviceEndpoint) [private]:
 TIME_ZONE (IANA time zone) [America/Chicago]:
 ```
 
@@ -169,11 +169,11 @@ TIME_ZONE (IANA time zone) [America/Chicago]:
     - otherwise `kv-<APP_NAME>` when that fits in 24 characters, for example `kv-theshop-events-prod`
 
     The prompt checks the name follows the rules and is free across Azure. If it's one of your own deleted vaults, it tells you the purge command. Type `generated` to let the template make a `kv-<hash>` name.
-  - `APP_NAME=theshop-events-prod`, `NETWORK=public`, `TIME_ZONE=America/Chicago`.
+  - `APP_NAME=theshop-events-prod`, `NETWORK=private`, `TIME_ZONE=America/Chicago`. A `NETWORK=public` left in the terminal from an earlier run is dropped.
 
   Press Enter to keep the value shown, or type a new one.
 - **Remembers your choices:** if a variable is already set in the terminal, that value is offered instead, so running it again shows what you chose last time.
-- **Checks answers** and asks again until a value is valid: the name must follow the Azure naming rules, the network must be one of the three modes, and the time zone must be one your computer knows.
+- **Checks answers** and asks again until a value is valid: the name must follow the Azure naming rules, the network must be one of the two modes, and the time zone must be one your computer knows.
 - **Afterwards** it prints the site address and which plan the deploy will pick.
 - **Use `source`** (or `. infra/predeploy.sh`). Run as `./infra/predeploy.sh`, it stops with an error, because a script run normally can't change its terminal's variables.
 - **Other settings:** `SKU`, `LOCATION`, `AUTH` and the rest aren't prompted for. Set them yourself if needed (see Settings below).
@@ -192,7 +192,6 @@ Or set the values for a single run:
 ```sh
 ./infra/deploy.sh                          # private mode, B1
 NETWORK=serviceEndpoint ./infra/deploy.sh  # cheaper, still network-restricted
-NETWORK=public ./infra/deploy.sh           # free F1
 ```
 
 The script:
@@ -218,17 +217,17 @@ Without the right `APP_NAME`, the code goes to the wrong app, or the upload fail
 | `RESOURCE_GROUP` | the group the app is already in, else `rg-<APP_NAME>` (`theshop-events-rg` when `APP_NAME` isn't set either) | Resource group: 1–90 letters, digits, `_ - . ( )`, not ending with `.` |
 | `LOCATION` | `westus2` | Region for a new resource group (see 8.1) |
 | `APP_NAME` | `theshop-events-<hash>` | Site name, `<name>.azurewebsites.net` (see "Choosing the app name") |
-| `NETWORK` | `private` | `private`, `serviceEndpoint` or `public` |
-| `SKU` | `F1` with `public`, otherwise `B1` | Plan size: F1, B1, B2, S1, P0v3 |
+| `NETWORK` | `private` | `private` or `serviceEndpoint` |
+| `SKU` | `B1` | Plan size: B1, B2, S1, P0v3 |
 | `TIME_ZONE` | `America/Chicago` | Time zone for "today" |
 | `KEY_VAULT_NAME` | the resource group's existing vault, else `kv-<APP_NAME>` if it fits, else generated `kv-<hash>` | Key Vault name: 3–24 letters, digits and hyphens, unique across Azure (see "Rename the Key Vault") |
 | `AUTH` | `1` | `1` = require Microsoft sign-in, `0` = none |
 | `ALLOWED_IPS` | empty (any) | Comma-separated IP addresses or ranges allowed to open the site |
 | `WA_API_KEY` | read from `.env` | Wild Apricot API key |
 
-Example: `NETWORK=public TIME_ZONE=America/Chicago ./infra/deploy.sh`
+Example: `NETWORK=serviceEndpoint TIME_ZONE=America/Chicago ./infra/deploy.sh`
 
-The defaults in this table are `deploy.sh`'s own. `predeploy.sh` offers different starting values (`theshop-events-prod`, `public`), and whatever it exports takes precedence.
+The defaults in this table are `deploy.sh`'s own. `predeploy.sh` offers a different starting value for `APP_NAME` (`theshop-events-prod`), and whatever it exports takes precedence.
 
 ### Choosing the app name
 
@@ -339,7 +338,7 @@ az webapp log deployment list --subscription "${SUBSCRIPTION:?run: source infra/
 
 ## 7. Changing network mode or tearing down
 
-The template only adds or updates resources; it doesn't remove ones a mode no longer uses. Switching modes on an existing deployment can fail; for example, a private endpoint still sits in the subnet that `serviceEndpoint` mode wants to remove. Start over instead:
+The template only adds or updates resources; it doesn't remove ones a mode no longer uses. Switching modes on an existing deployment can fail; for example, a private endpoint still sits in the subnet that `serviceEndpoint` mode wants to remove. Start over instead. This also applies to an app deployed earlier in the removed `public` mode, which is on the F1 plan with no virtual network:
 
 ```sh
 az group delete --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n "${RESOURCE_GROUP:?run: source infra/predeploy.sh}" --yes
@@ -440,9 +439,9 @@ A vault with that name was deleted less than 7 days ago. Purge it, then deploy a
 az keyvault purge --subscription "${SUBSCRIPTION:?run: source infra/predeploy.sh}" -n <vault name>
 ```
 
-### 8.7 "F1 has no VNet integration, so it cannot use NETWORK=…"
+### 8.7 "F1 has no VNet integration …" or "NETWORK=public is no longer offered"
 
-As it says: use `NETWORK=public` with F1, or `SKU=B1` for the other modes.
+Both network modes need VNet integration, which F1 doesn't have. Use `SKU=B1` (the default) or larger, and `NETWORK=private` or `serviceEndpoint`. If `NETWORK=public` or `SKU=F1` is still set in your terminal, `unset NETWORK SKU` or run `source infra/predeploy.sh` again.
 
 ### 8.8 Sign-in errors
 
